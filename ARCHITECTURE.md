@@ -4,7 +4,7 @@
 
 > Mint 是自动任务业务应用，不是执行引擎。
 
-上游：[Maia 架构](../ARCHITECTURE.md)、[技术栈与版本](../docs/architecture/technology-stack.md)、[产品需求](../docs/product/mint/index.md)。
+上游：[Maia 架构](../ARCHITECTURE.md)、[技术栈与版本](../docs/architecture/technology-stack.md)、[产品需求](../docs/product/mint/overview.md)。
 
 ## 1. 定位与边界
 
@@ -68,7 +68,7 @@ Mint 私有存储只保存业务参数预设、策略、提交记录和业务结
 
 ### 3.4 BullMQ 异步节点
 
-对应 MINT-US-002～006/010/011/013，节点采用 [Maia 异步方案](../docs/architecture/async-jobs.md)：
+节点采用 [Maia 异步方案](../docs/architecture/async-jobs.md)：
 
 ```mermaid
 flowchart LR
