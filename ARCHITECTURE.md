@@ -20,9 +20,17 @@ CampaignDraft 保存未完成输入、所选 Owner/使用范围、目标引用�
 
 ## 3. 核心流程
 
+**预览与可靠提交**
+
 Mint 先通过 Resolver 解析草稿中的目标，去重后生成影响预览。提交时，先持久化提交意图，再调用 Stem 提交接口；需要确认的任务先进入待确认状态，无需确认的动作不新增审批。随后，Mint 根据执行事件更新目标结果投影。预览不能代替 Stem 固定的权威快照。
 
-Mint 在调用 Stem 前保存 Submission 与稳定幂等关联，超时按原键查询事实；不将未知响应当拒绝、不换键重投。FrequencyReservation 记录按账号跨任务安排的发送时间及预计发完时间，不按 `(account,target,policy,window)` 建客户额度池。账号串行化、唯一约束和释放规则在实际方案验证；Stem 结合最早发送时间及实际发送事实派发，不能仅以 reservation consumed 证明节奏已满足。
+Mint 在调用 Stem 前保存 Submission 与稳定幂等关联，超时按原键查询事实；不将未知响应当拒绝、不换键重投。
+
+**跨任务发送安排**
+
+FrequencyReservation 记录按账号跨任务安排的发送时间及预计发完时间，不按 `(account,target,policy,window)` 建客户额度池。账号串行化、唯一约束和释放规则在实际方案验证；Stem 结合最早发送时间及实际发送事实派发，不能仅以 reservation consumed 证明节奏已满足。
+
+**结果投影与恢复**
 
 Mint 按来源版本和 cursor 更新投影；发现断档时，通过 Stem 的授权快照或事件接口补查，乱序事件不能使投影回退。恢复查询不触发业务 Task 回放。取消和失败重试由 Stem 接口处理，Mint 不改写执行终态。
 
