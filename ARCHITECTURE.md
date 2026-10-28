@@ -2,100 +2,64 @@
 
 **当前 Profile**：`simple-layered`
 
-> Mint 是自动任务业务应用，不是执行引擎。
-
-上游：[Maia 架构](../ARCHITECTURE.md)、[技术栈与版本](../docs/architecture/technology-stack.md)、[产品需求](../docs/product/mint/overview.md)。
+产品入口见 [Mint 概览](../docs/product/mint/overview.md)。跨工程的[预览与提交](../docs/architecture/business-submission.md#1-mint-预览与提交)、[发送节奏](../docs/architecture/business-submission.md#2-跨任务发送节奏)及[预览和结果恢复](../docs/architecture/async-jobs.md#32-mint-预览与结果恢复)由总仓维护。
 
 ## 1. 定位与边界
 
-Mint 将联系人广播、群广播和群管理等业务意图解析成已授权、可审计的 Stem Task Command。它负责业务规则、目标解析、去重、频控、影响预览和结果汇总；Task/WorkflowRun/Todo/Execution 全部是 Stem 的规范运行事实，Mint 不直接控制 Celt/Vine，也不直连 Mud 数据库。
+Mint 将联系人/群群发和获准群管理意图整理为 Stem Task Command，负责草稿、目标解析、去重、影响预览、发送时间安排和只读结果投影。公共目标/内容/定义归 Mud，权威快照、Confirmation、Todo/Execution 归 Stem，Mint 不直控 Celt/Vine。
 
-### Seed 依赖契约
+业务范围、目标排除和确认见[群发与素材](../docs/product/constraints/reach.md)；草稿只保存未完成任务，不是可反复套用的模板。Workflow、暂停、多账号、标签及周期能力按[当前范围](../docs/product/mint/overview.md#当前范围与技术入口)采用，不复活业务回放或预设平台。
 
-Mint 按真实需求消费 Seed 已交付的 TS/npm 技术包，锁定版本与制品摘要。Campaign、Resolver、业务频控、Drizzle Schema/查询及队列 processor 由 Mint 拥有；BullMQ 直接使用原生 SDK，不预建 MQ 公共服务或复制 Seed 实现。
+## 2. 结构与数据
 
-## 2. 结构
+`HTTP/Consumer → Use Cases → 目标/提交策略 → Mud Resolvers / Stem Gateway`。Resolver 适配资源所有者发布的版本化查询与授权端口；输入 Schema、Owner 依赖校验和安全排除结果沿总仓契约，不复制 Own/Use 算法或跨库查询。
 
-HTTP/Consumer → Use Cases → 业务策略与 Task Command → Mud Resolvers / Stem Gateway。Resolver 分别解析 Account、Contact/Group、Content、Terminal policy、Plugin/Action/Workflow，并逐个校验同一根 Workspace、关联实体、输入 Schema、发布状态和版本。权限按 [Maia §2.1](../docs/product/constraints/permission-model.md#21-权限模型)：
+CampaignDraft 保存未完成输入、所选 Owner/使用范围、目标引用与并发版本；这些字段用于形成任务请求，不另创 Campaign 权限主对象。Submission 保存预览/发送安排关联、稳定提交键、请求摘要、Task 引用和响应状态；Projection 保存 Stem 来源版本、水位及新鲜度。已提交任务及投影授权随所属 Task 或合法账号责任切片，规则见[权限模型](../docs/product/constraints/permission-model.md)。
 
-| 校验 | 规则 |
-|---|---|
-| 操作人 | 对所选 Owner（W 或 W/U）有 Own，由 Mud AccessContext + Seed `access-scope-kernel.v1` 判定 |
-| 依赖资源 | Account、Content、Resource、Action/Workflow 由其所有者服务判定能否以 Owner 身份使用；操作人本人可用不代替 Owner 校验 |
-| 能力 | 资源声明的平台、插件版本、终端能力只做兼容性校验，不兼容为“无法执行” |
-| 联系人 / 群 | 无 Owner，随执行 Account：目标须与该 Account 存在关系；明细可见性取决于对 Account 的 Use |
-
-Mint 只生成目标候选、Owner、使用范围与版本引用；Stem 在提交时重验并固化权威任务快照，每次派发前再以 Owner 身份重验。
-
-Mint 私有存储只保存业务参数预设、策略、提交记录和业务结果投影；CampaignDraft 保存 Creator、所选 Owner 与使用范围（默认仅 Owner，可追加参与人），提交后由 Task 承载，结果投影的可见范围随 Task（全量）或执行账号（切片）；预设只能引用已发布 Action/Workflow 版本，不得保存 Step、分支、失败或重试控制。公共资产归 Mud，WorkflowRun/Todo/Execution 归 Stem。跨服务使用版本化 HTTP；私有变更以 Outbox 发布，执行事件以 Inbox + 来源水位消费。
+每个目标候选以稳定 `target_snapshot_id` 关联请求与执行事件；实际拆分需要时用 `target_unit_id` 关联 Todo，按 Stem 的当前目标事实和重试关系聚合，不将每次 Execution 重计。大目标集分页/有界分片，内存和批量预算随实际业务量验证，不承诺百万目标容量。
 
 ## 3. 核心流程
 
-草稿 → Resolver → 目标去重/频控 → 影响预览 → 确认 → 提交 Stem Task Command → 订阅执行事件 → 按目标聚合。广播/群管理必须引用 Mud 已发布 Workflow 或 Action；流程节点/分支/子流程由 Stem 运行，Action Step/Operation 由 Celt 执行，Mint 不解释执行结构。
+`草稿 → Resolver → 去重/影响预览 → 持久提交意图 → Stem 提交及按需确认 → 执行事件 → 目标结果投影`。预览不代替权威快照；需要确认时先创建待确认任务，无确认动作不新增审批。
 
-每个目标候选分配不可变 `target_snapshot_id`；Task Command、Todo 与执行事件都携带它，拆成多个 Todo 时另带 `target_unit_id`，聚合按目标及 Stem 的替代/重试关系计算。预览与确认绑定目标集、Content/Action/Workflow 版本、权限来源、参数摘要和过期时间；提交前重验。
+Mint 在调用 Stem 前保存 Submission 与稳定幂等关联，超时按原键查询事实；不将未知响应当拒绝、不换键重投。FrequencyReservation 记录按账号跨任务安排的发送时间及预计发完时间，不按 `(account,target,policy,window)` 建客户额度池。账号串行化、唯一约束和释放规则在实际方案验证；Stem 结合最早发送时间及实际发送事实派发，不能仅以 reservation consumed 证明节奏已满足。
 
-频控由 Mint 的 FrequencyReservation 聚合唯一裁决：在 `(tenant_id, account, target, policy, window)` 上事务性占用额度并设唯一约束；Stem 接受 Task 后标记 consumed，提交失败释放，取消是否返还由版本化策略明确且不可事后改写。Mint 先持久化 reservation、submission id/idempotency key，再调用 Stem；超时按 key 对账，不创建第二个 Task。取消/暂停/重试/回放由权限入口调用 Stem，Mint 只更新业务投影。
+投影消费来源版本和 cursor，断档经 Stem 授权快照/事件补查，乱序不回退；恢复查询不触发业务 Task 回放。取消和失败重试由 Stem 接口处理，Mint 不改写执行终态。
 
-结果投影保存 Stem event cursor、新鲜度和来源版本；检测断档后从 Stem 快照/重放接口补齐，乱序按版本合并。页面下钻 Stem 事实时由 Stem 按 Task Own/Use 或执行账号 Own 重新鉴权，过期投影不得显示为实时状态。
+### 3.1 业务模块
 
-### 3.1 业务模块和领域模型
+| 模块 | 本地对象与职责 |
+|---|---|
+| Draft | CampaignDraft、AudienceSpec、DeliverySpec；未完成输入和并发修改 |
+| Resolver | ResolutionSet、RejectedTarget；来源/版本与安全错误 |
+| Audience | TargetSnapshot、TargetUnit、去重与目标关系校验适配 |
+| Submission / Reservation | 持久提交关联、按账号发送时间安排和恢复 |
+| Projection | CampaignOutcome、TargetOutcome；只读来源事实及新鲜度 |
 
-| 模块 | 聚合/服务 | 规则 |
-|---|---|---|
-| Campaign Draft | CampaignDraft、AudienceSpec、DeliverySpec | 可编辑意图，不产生执行；保存版本 |
-| Resolver | ResolutionSet、RejectedTarget | 固定来源/权限/实体版本，失败可解释 |
-| Audience | TargetSnapshot、TargetUnit、DedupPolicy | 联系人/群统一目标协议，目标类型规则分离 |
-| Policy | FrequencyPolicy、RiskPolicy、SchedulingPolicy | 策略版本化，不把流程节点藏在策略中 |
-| Reservation | FrequencyReservation、Submission | 原子额度和跨服务幂等 |
-| Projection | CampaignOutcome、TargetOutcome | 只读 Stem 事件，带 cursor/freshness |
-
-联系人广播、群广播、群管理共享“草稿→目标解析→策略→提交→结果”的主流程，仅目标校验和结果聚合策略不同。新增业务类型实现 CampaignTypePolicy，不复制提交和投影流水线。
+联系人群发、群群发及获准群管理复用真实重复的解析/提交/聚合代码，以窄策略端口隔离目标差异；新增业务类型先有主故事，不预建所有 CampaignType、RiskPolicy 或客户黑名单平台。
 
 ### 3.2 对外契约
 
-- Command：create/update/preview/confirm/submit campaign；每次写入带 draft version 和 idempotency key。
-- Query：campaign、target rejection、outcome、freshness；大目标集只返回分页摘要/导出引用。
-- Stem Task Command 固定 campaign/draft/target snapshot/asset versions/frequency reservation/confirmation。
-- 事件：`campaign.submitted/outcome.changed/completed`，只表达 Mint 业务状态，不复制 Todo/Execution payload。
+按草稿保存、预览、提交与查询组织 API；写入使用适用的 draft version 和 idempotency key。Task Command 传递 draft/target snapshot、内容/动作引用、发送安排及适用的确认关联；Stem 解析权威版本，不能用“仅 published”拒绝合法试用动作。结果事件仅表达 Mint 的提交/投影变化，不复制 Todo/Execution 状态机。
 
-### 3.3 产品化与非功能
+### 3.3 质量边界
 
-- 性能：百万目标采用流式解析和分片 TargetSnapshot，不在 API 内存构造全量列表。
-- 高可用：reservation/submission 本地事务；Stem 未知结果对账；投影断档重放。
-- 安全：目标、内容、账号、Action、Workflow 分别授权；预览下载短期授权；频率和黑名单服务端强制。
-- 可运营：按 rejected/duplicate/rate-limited/skipped/failed 分类，不以总成功率掩盖单目标失败。
+逐目标返回有权的结果与原因，未知和未完成明确显示；等待发送间隔不作目标排除。Schema/权限、预览版本、同键冲突、取消竞争及提交未知的拒绝和恢复路径随真实业务验证；不新增解析 ETA、导出或任意代码入口。
 
 ### 3.4 BullMQ 异步节点
 
-节点采用 [Maia 异步方案](../docs/architecture/async-jobs.md)：
+| 工作 | 本地队列组织 | 完成与恢复依据 |
+|---|---|---|
+| 有界目标解析 | `mint-resolve` 分页/分片 Job，必要高 CPU 去重用 sandboxed processor | ResolutionSet/分片持久结果，不在单 Job 装载全量目标 |
+| 预览汇总 | 真实需要分片时用 FlowProducer 和固定清单 | 必需分片及版本均通过后才形成可提交预览 |
+| 草稿重算 | 同一可替换草稿版本可防抖 | 运行中结果提交前仍重验版本，取消不只删 Job |
+| 提交与对账 | `mint-submit` Worker 持稳定 Submission key | Stem 接受事实与本地关联恢复，不重复安排/提交 |
+| 结果投影 | `mint-outcome` 按来源版本/水位更新 | 持久业务记录可补查，QueueEvents 只作通知 |
 
-```mermaid
-flowchart LR
-  A[提交预览 / 计划到期] --> O[Campaign operation + Outbox]
-  O --> R[mint-resolve Queue / 分片 Job]
-  R --> C[分片结果持久化]
-  C --> P[Flow 父 Job 汇总预览]
-  P --> U[用户确认 + 版本/权限重验]
-  U --> T[事务占用 FrequencyReservation + Submission + Outbox]
-  T --> S[mint-submit Queue / Worker]
-  S --> ST[Stem Command / 对账]
-  ST --> Q[mint-outcome Queue / 投影 Worker]
-```
+一次性计划由 Stem 保存和执行；技术唤醒不产生 Mint 的第二套业务 Schedule。Flow 只组织解析/汇总，不运行 Action/Workflow。异步故障和幂等要求链接总仓恢复契约，具体事务、键及性能预算留在采用切片的技术方案。
 
-| 工作 | 使用与边界 |
-|---|---|
-| 大目标集解析 | API 持久化 operation 后返回引用；`mint-resolve` Job 按分页/分片读取 Mud Resolver，I/O 有界并发，CPU 密集去重隔离到 sandboxed processor，禁止单 Job 装载全部目标 |
-| 预览汇总 | 有限分片清单使用 FlowProducer，父 `preview.aggregate` 等必需子 Job 成功并核验持久结果后完成预览；必需分片失败传播至父项，不能用半成品请求确认 |
-| 草稿重算 | 尚未确认且允许替换的同一草稿版本计算可防抖；取消或新版本使旧结果失效。运行中的计算仍须检查版本，不能假定 Debounce 会取消已运行 Job |
-| 延迟/周期计划 | `mint-schedule` 使用 delay/Job Scheduler 唤醒保存的计划，执行前重验时点、版本、权限、确认有效性和取消；需逐时点完整的计划按水位有界补齐，不自动扩大已授权范围 |
-| 提交与业务频控 | `mint-submit` Worker 使用稳定 Submission key 调用 Stem，未知结果先对账。FrequencyReservation 仍由 DB 事务和唯一约束裁决；BullMQ 限速只约束调用负载，不能替代业务发送额度 |
-| 结果投影与导出 | `mint-outcome` Job 按 Stem 来源版本/水位更新目标结果；大导出异步生成受控对象引用，QueueEvents 仅通知进度，最终状态查询业务记录 |
+## 4. 依赖与验证
 
-Mint Flow 只组织解析和汇总计算；Action/WorkflowRun/Todo/Execution 的执行依赖、暂停和补偿由 Stem 拥有。取消先持久化业务状态，停止新增分片；在途结果提交前再次检查，清理 Job 不能代替业务取消。
+采用[技术栈基线](../docs/architecture/technology-stack.md)的 TS/Node.js/Fastify、TiDB/Drizzle 与原生 BullMQ，按真实缺口消费 Seed；Campaign/Resolver/提交与查询逻辑留在 Mint。
 
-按 [OTel 方案](../docs/architecture/observability.md) 关联 Campaign/operation/分片/Submission 与 Stem 引用，区分解析积压、CPU 时间、频控拒绝、提交等待和投影新鲜度。验收覆盖分片失败阻止汇总、重试不重复占额或提交、过期确认阻止计划执行、取消竞态和 Trace/Metrics/Logs 关联。
-
-## 4. 技术边界与质量
-
-采用 Maia 已选 TS/Node.js/Fastify、TiDB/Drizzle 和 BullMQ，部署资源与运行配置只在 [部署设计](../docs/DEPLOYMENT.md) 维护。Test 使用真实 Mud/Stem/Celt 最小闭环，契约替身只用于单元测试。关键指标为解析失败、目标规模、频控拒绝、提交延迟、完成率和人工处置率。
+按[观测规范](../docs/architecture/observability.md)关联 Campaign、operation、分片、Submission 与 Stem，区分解析积压、CPU、发送等待、提交延迟及投影新鲜度。按[交付约束](../docs/product/constraints/delivery.md)验证真实 Mud/Stem/Celt 链路，以及分片失败、确认过期、重复提交、未知对账和恢复后的实际发送间隔。资源与运行配置只在[部署设计](../docs/DEPLOYMENT.md)维护。
