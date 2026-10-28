@@ -1,20 +1,23 @@
 # maia-mint
 
-> Agent 知识地图。工作流由 mai-skills 提供；产品需求、跨工程约束与迭代状态在总仓 `../docs/product/` 与 `../docs/iterations/`。
+> 开始任务先读取[总仓约定](../AGENTS.md)及[公共规则](../PROJECT_RULES.md)，再加载本工程相关文档。评审、规划、迭代和修复工作流由 mai-skills 提供。
 
 ## 项目概述
 
-Mint：自动任务应用（详见 ARCHITECTURE.md）
+群发与获准群管理应用，负责目标预览、发送时间安排、可靠提交和结果投影。
 
-**技术栈**：TypeScript / Node.js / Fastify（Celt 为 Python），以 ARCHITECTURE.md 为准
+**技术栈**：TypeScript / Node.js / Fastify。
 
 ## 文档导航
 
-- [ARCHITECTURE.md](ARCHITECTURE.md)：本工程架构与边界；整体架构见 `../ARCHITECTURE.md`。
-- [PROJECT_RULES.md](PROJECT_RULES.md)：编码规则。
-- `docs/tech/`：迭代技术方案；`docs/test-cases/`：测试用例。
-- [用户故事](../docs/product/mint/overview.md)：工程需求入口；业务故事由总仓维护。
+- [README](README.md)：项目介绍、阶段与阅读入口。
+- [ARCHITECTURE.md](ARCHITECTURE.md)：本工程结构与技术边界；跨工程契约从[总仓分篇索引](../ARCHITECTURE.md#2-架构分篇索引)加载。
+- [PROJECT_RULES.md](PROJECT_RULES.md)：本工程适用约束与检查。
+- [工程职责与业务入口](../docs/product/mint/overview.md)：先看职责和业务切片，再到[主故事索引](../docs/product/index.md)及[故事地图](../docs/product/story-map.md)选取范围。
+- `docs/tech/`：当前模块设计；`docs/test-cases/`：本工程测试用例。
+- 流程状态与过程记录统一在总仓 `docs/iterations/`，不复制到本工程模块设计。
 
 ## 智能体约定
 
-- **沟通语言**：所有智能体在与用户对话、状态反馈、报告编写时，必须统一使用中文（技术术语和代码标识符除外）。
+- 与用户沟通、状态反馈及报告统一使用中文，技术术语和代码标识符除外。
+- 工作区检查与保护遵守总仓约定；本工程阶段及当前流程从总仓读取，不另维护迭代状态。
