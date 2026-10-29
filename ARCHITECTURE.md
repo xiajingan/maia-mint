@@ -2,7 +2,7 @@
 
 **当前 Profile**：`simple-layered`
 
-产品入口见 [Mint 概览](../docs/product/mint/overview.md)。跨工程的[预览与提交](../docs/architecture/business-submission.md#1-mint-预览与提交)、[发送节奏](../docs/architecture/business-submission.md#2-跨任务发送节奏)及[预览和结果恢复](../docs/architecture/async-jobs.md#32-mint-预览与结果恢复)由总仓维护。
+产品入口见 [Mint 概览](../docs/product/mint/overview.md)。跨工程的[预览与提交](../docs/architecture/business-submission.md#1-mint-预览与提交)、[发送节奏](../docs/architecture/business-submission.md#2-跨任务发送节奏)及[预览和结果恢复](../docs/architecture/business-submission.md#14-预览计算与结果投影恢复)由总仓维护。
 
 ## 1. 定位与边界
 
