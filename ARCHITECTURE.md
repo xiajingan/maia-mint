@@ -6,17 +6,19 @@
 
 ## 1. 定位与边界
 
-Mint 将联系人/群群发和获准群管理意图整理为 Stem Task Command，负责草稿、目标解析、去重、影响预览、发送时间安排和只读结果投影。公共目标/内容/定义归 Mud，权威快照、Confirmation、Todo/Execution 归 Stem，Mint 不直控 Celt/Vine。
+Mint 将单目标发送、联系人/群群发和获准群管理意图整理为 Stem Task Command，负责草稿、目标解析、去重、影响预览、发送时间安排和只读结果投影。公共目标/内容/定义归 Mud，权威快照、Confirmation、Todo/Execution 归 Stem，Mint 不直控 Celt/Vine。
 
 业务范围、目标排除和确认见[群发与素材](../docs/product/constraints/reach.md)；草稿只保存未完成任务，不是可反复套用的模板。Workflow、暂停、多账号、标签及周期能力按[当前范围](../docs/product/mint/overview.md#当前范围与技术入口)采用，不复活业务回放或预设平台。
+
+Mint 是业务 App，与 Tea 共用每渠道唯一的 ChannelApp 和对应企业实例。安装后联系人由 Mud 自动同步，Celt 登录核对后登记执行账号；Mint 首个任务不要求开通 Tea 存档。客户添加 US-092 是 draft，平台能力与交互确认前不开放。
 
 ## 2. 结构与数据
 
 `HTTP/Consumer → Use Cases → 目标/提交策略 → Mud Resolvers / Stem Gateway`。Resolver 适配资源所有者发布的版本化查询与授权端口；输入 Schema、Owner 依赖校验和安全排除结果沿总仓契约，不复制 Own/Use 算法或跨库查询。
 
-CampaignDraft 保存未完成输入、所选 Owner/使用范围、目标引用与并发版本；这些字段用于形成任务请求，不另创 Campaign 权限主对象。Submission 保存预览/发送安排关联、稳定提交键、请求摘要、Task 引用和响应状态；Projection 保存 Stem 来源版本、水位及新鲜度。已提交任务及投影授权随所属 Task 或合法账号责任切片，规则见[权限模型](../docs/product/constraints/permission-model.md)。
+CampaignDraft 仅由 Mint 保存，提交前没有 Stem Task/Todo；它记录业务 App、渠道应用实例、未完成输入、所选 Owner/使用范围、目标稳定引用与并发版本；这些字段用于形成任务请求，不另创 Campaign 权限主对象。Submission 保存预览/发送安排关联、稳定提交键、请求摘要、Task 引用和响应状态；Projection 保存 Stem 来源版本、水位及新鲜度。已提交任务及投影授权随所属 Task 或合法账号责任切片，规则见[权限模型](../docs/product/constraints/permission-model.md)。
 
-每个目标候选以稳定 `target_snapshot_id` 关联请求与执行事件；实际拆分需要时用 `target_unit_id` 关联 Todo，按 Stem 的当前目标事实和重试关系聚合，不将每次 Execution 重计。大目标集分页/有界分片，内存和批量预算随实际业务量验证，不承诺百万目标容量。
+目标解析限定实例与账号，执行前后核验身份，不能只凭名称/群人数；每个目标候选以稳定 `target_snapshot_id` 关联请求与执行事件；实际拆分需要时用 `target_unit_id` 关联 Todo，按 Stem 的当前目标事实和重试关系聚合，不将每次 Execution 重计。大目标集分页/有界分片，内存和批量预算随实际业务量验证，不承诺百万目标容量。
 
 ## 3. 核心流程
 
