@@ -1,0 +1,16 @@
+{
+  "name": "maia-mint",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "24.x" },
+  "scripts": {
+    "lint": "node scripts/check.mjs lint",
+    "typecheck": "node scripts/check.mjs typecheck",
+    "build": "node scripts/check.mjs build",
+    "test": "node scripts/check.mjs test",
+    "coverage": "node scripts/check.mjs coverage",
+    "check:host": "node scripts/deliver.mjs --check",
+    "deliver": "node scripts/deliver.mjs"
+  }
+}

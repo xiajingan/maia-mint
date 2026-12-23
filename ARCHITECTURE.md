@@ -12,6 +12,8 @@ Mint 将单目标发送、联系人/群群发和获准群管理意图整理为 S
 
 Mint 是业务 App，与 Tea 共用每渠道唯一的 ChannelApp 和对应企业实例。安装后联系人由 Mud 自动同步，Celt 登录核对后登记执行账号；Mint 首个任务不要求开通 Tea 存档。客户添加 US-092 是 draft，平台能力与交互确认前不开放。
 
+现行[固定单聊模块](docs/tech/fixed-tasks.md)只覆盖单目标提交、列表与详情、终端队列、交接和活跃待办。下文的批量预览、安排、独立提交与投影记录为后续设计。
+
 ## 2. 结构与数据
 
 `HTTP/Consumer → Use Cases → 目标/提交策略 → Mud Resolvers / Stem Gateway`。Resolver 适配资源所有者发布的版本化查询与授权端口；输入 Schema、Owner 依赖校验和安全排除结果沿总仓契约，不复制 Own/Use 算法或跨库查询。
