@@ -1,11 +1,12 @@
 import { EventSchema, type MintEvent } from "./active-store.js";
 import type { ActiveTodos } from "./active.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 import type { FixedTaskAuthority } from "../application/fixed-task-authority.js";
 import type { FixedTasks } from "../application/fixed-tasks.js";
 import type { FixedChatHandoff } from "../application/fixed-chat-handoff.js";
 import {
+  HandoffCodeSchema,
   ChatHandoffCommandSchema,
   ChatHandoffViewSchema,
   type ChatHandoffCommand,
@@ -57,6 +58,26 @@ const publishBody = ajv.compile(PublishFixedTaskSchema);
 const listQuery = ajv.compile(ListFixedTasksSchema);
 const optionsQuery = ajv.compile(FixedTaskOptionsQuerySchema);
 const viewQuery = ajv.compile(FixedTaskViewQuerySchema);
+// Business completion and terminal execution settle independently. The caller
+// can observe completion even when no terminal result has been reported.
+const taskDetailResponse = {
+  ...protocol.FixedTaskDetailResponse,
+  properties: {
+    ...protocol.FixedTaskDetailResponse.properties,
+    sendStatus: { type: "string", enum: ["sent", "not_sent", "unknown"] },
+  },
+};
+export function withSendStatus(detail: unknown) {
+  const task = detail as {
+    publishedAction?: { id: string };
+    execution?: { status: string; actionStatus?: string } | null;
+  };
+  if (task.publishedAction?.id !== "1") return detail;
+  const run = task.execution;
+  const sendStatus = run?.status === "succeeded" && run.actionStatus === "succeeded" ? "sent"
+    : run?.status === "failed" && run.actionStatus === "failed" ? "not_sent" : "unknown";
+  return { ...task, sendStatus };
+}
 const TaskIdSchema = Type.Object({ taskId: IdSchema }, { additionalProperties: false });
 
 function requireJson(req: FastifyRequest) {
@@ -69,10 +90,52 @@ export function registerFixedTaskRoutes(
   subject: BrowserSubject,
   tasks: FixedTasks | undefined,
   authority: FixedTaskAuthority | undefined,
-  stem: Pick<StemTerminals, "authorize"> | undefined,
+  stem: Pick<StemTerminals, "authorize"> & Partial<Pick<StemTerminals, "authorizeEntity">> | undefined,
   handoff?: FixedChatHandoff,
   active?: ActiveTodos,
 ) {
+  const entityRequest = Type.Object({
+    endpoint: Type.Union([Type.Literal("mint.open_chat.v1"), Type.Literal("mint.sidebar_draft.v1")]),
+    executionId: IdSchema,
+    code: HandoffCodeSchema,
+  }, { additionalProperties: false });
+  app.post<{ Body: Static<typeof entityRequest> }>(
+    "/api/mint/v1/entity-state",
+    {
+      config: { terminalRoute: true },
+      onRequest: async req => requireJson(req),
+      validatorCompiler: () => ajv.compile(entityRequest),
+      schema: {
+        hide: true,
+        body: entityRequest,
+        response: {
+          200: Type.Object({ ...ChatHandoffViewSchema.properties, code: HandoffCodeSchema }),
+          "4xx": protocol.ErrorResponse, "5xx": protocol.ErrorResponse,
+        },
+      },
+    },
+    async (req, reply) => {
+      void reply.header("Cache-Control", "private, no-store");
+      if (!stem?.authorizeEntity || !active || !handoff) throw new MudError("UNAVAILABLE");
+      const scope = await stem.authorizeEntity(req.headers.authorization);
+      const { endpoint, executionId, code } = req.body;
+      const target = (await handoff.find(code))?.target;
+      const draft = endpoint === "mint.sidebar_draft.v1";
+      if (!target || target.executionId !== executionId || target.step !== (draft ? "sidebar_draft" : undefined)
+          || target.accountId !== scope.accountId || target.bindingVersion !== scope.bindingVersion
+          || target.terminalId !== scope.terminalId || target.tenantId !== scope.tenantId)
+        throw new MudError("FORBIDDEN");
+      async function stillActive() {
+        const { currentTask } = await active!.current({ ...scope, instanceId: target!.instanceId });
+        if (currentTask?.executionId !== executionId || currentTask.stage !== (draft ? "running" : "preparing"))
+          throw new MudError("FORBIDDEN");
+      }
+      await stillActive();
+      const result = await handoff.device({ phase: "observe", code, target });
+      await stillActive();
+      return { code, state: result.state };
+    },
+  );
   function service() {
     if (!tasks) throw new MudError("UNAVAILABLE");
     return tasks;
@@ -225,16 +288,16 @@ export function registerFixedTaskRoutes(
         security,
         params: TaskIdSchema,
         querystring: FixedTaskViewQuerySchema,
-        response: { 200: protocol.FixedTaskDetailResponse, ...errors },
+        response: { 200: taskDetailResponse, ...errors },
       },
     },
     async (req) => {
       const actor = await subject(req.headers.authorization);
-      return service().detail(
+      return withSendStatus(await service().detail(
         actor,
         req.params.taskId,
         req.query.includePublishedAction === "true" ? true : undefined,
-      );
+      ));
     },
   );
 

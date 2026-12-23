@@ -8,9 +8,9 @@ import { createSecretCipher } from "../src/infrastructure/wecom/secrets.js";
 import { createWorkbenchAccountProofs } from "../src/infrastructure/wecom/account-proofs.js";
 import { MudError } from "../src/domain/errors.js";
 import { safeError } from "../src/http/errors.js";
-import { registerFixedTaskRoutes } from "../src/mint/routes.js";
+import { registerFixedTaskRoutes, withSendStatus } from "../src/mint/routes.js";
 import { redisActiveTodos } from "../src/mint/active-store.js";
-import { createFixedChatHandoff } from "../src/mint/fixed-chat-handoff.js";
+import { createFixedChatHandoff, pageCompletion } from "../src/mint/fixed-chat-handoff.js";
 
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8", timeout: 20000 }).trim();
 let container, redis;
@@ -51,11 +51,13 @@ function fixture({ onTestFinished }, clock = Date.now) {
     ids: { next: async () => String(++id) },
   });
   const active = redisActiveTodos(redis, prefix, records);
+  const completed = [];
   const handoff = createFixedChatHandoff(
     createWorkbenchAccountProofs(redis, prefix),
     records,
     async (target) => target.recipientRef.startsWith("external-"),
     clock,
+    pageCompletion(active, { completePage: async value => { completed.push(value); } }),
   );
   const app = Fastify({ ajv: { customOptions: { removeAdditional: false } } });
   app.setErrorHandler((error, req, reply) => {
@@ -67,6 +69,11 @@ function fixture({ onTestFinished }, clock = Date.now) {
   });
   const token = "Bearer " + code();
   const stem = {
+    async authorizeEntity(header) {
+      if (header !== "Bearer entity") throw new MudError("UNAUTHENTICATED");
+      const { instanceId, ...binding } = scope;
+      return binding;
+    },
     async authorize(header, permission) {
       if (header !== token || permission !== "task:authority") throw new MudError("UNAUTHENTICATED");
     },
@@ -90,7 +97,9 @@ function fixture({ onTestFinished }, clock = Date.now) {
       headers: { authorization },
       payload,
     });
-  return { active, handoff, post, prefix };
+  const query = (payload, authorization = "Bearer entity") =>
+    app.inject({ method: "POST", url: "/api/mint/v1/entity-state", headers: { authorization }, payload });
+  return { active, handoff, post, prefix, query, completed };
 }
 
 test("TC-002 两个内部交接入口拒绝未授权和数值型 ID", async (context) => {
@@ -196,4 +205,49 @@ test("TC-002 派发超过 45 秒仍能领取未使用入口，重领不延长原
   expect((await post("dispatch", message)).statusCode).toBe(200);
   now = dispatch.expiresAt;
   expect(await handoff.forExecution(dispatch.executionId)).toBeUndefined();
+});
+
+test("TC-003 绑定密钥只读当前执行的登记回执，不能变更或重建锚点", async context => {
+  const { post, handoff, query } = fixture(context);
+  const dispatch = event();
+  const request = { endpoint: "mint.open_chat.v1", executionId: dispatch.executionId, code: code() };
+  expect((await query(request, "Bearer wrong")).statusCode).toBe(401);
+  expect((await query({ ...request, phase: "prepare" })).statusCode).toBe(400);
+  expect((await query({ ...request, endpoint: "https://unregistered.invalid" })).statusCode).toBe(400);
+  expect((await query(request)).statusCode).toBe(403);
+  expect((await post("dispatch", { dispatch, code: request.code })).statusCode).toBe(200);
+  for (const change of [{ executionId: "55" }, { code: code() }, { endpoint: "mint.sidebar_draft.v1" }])
+    expect((await query({ ...request, ...change })).statusCode).toBe(403);
+  const response = await query(request);
+  expect(response.headers["cache-control"]).toContain("no-store");
+  expect(response.json()).toEqual({ code: request.code, state: "waiting" });
+  const { target } = await handoff.find(request.code);
+  const receipt = await handoff.launch(request.code, "browser", target);
+  await handoff.confirm(request.code, "browser", receipt);
+  expect((await query(request)).json()).toEqual({ code: request.code, state: "opened" });
+  expect((await post("dispatch", { dispatch: { ...dispatch, stage: "closed" }, code: code() })).statusCode).toBe(200);
+  expect((await query(request)).statusCode).toBe(403);
+});
+
+test("TC-004 H5 回报即完成，发送结果独立，缺失或不确定均为未知", async context => {
+  const { post, handoff, query, completed } = fixture(context);
+  const dispatch = event({stage: "running"});
+  const key = code();
+  expect((await post("dispatch", { dispatch, code: key })).statusCode).toBe(200);
+  const { target } = await handoff.find(key);
+  const receipt = await handoff.launch(key, "browser", target);
+  await expect(handoff.confirm(key, "other", receipt)).rejects.toMatchObject({code: "FORBIDDEN"});
+  expect(completed).toEqual([]);
+  await handoff.confirm(key, "browser", receipt);
+  await handoff.confirm(key, "browser", receipt);
+  const {tenantId, terminalId, accountId, bindingVersion, executionId, taskId} = dispatch;
+  expect(completed).toEqual([{tenantId, terminalId, accountId, bindingVersion, executionId, taskId}]);
+  expect((await query({ endpoint: "mint.sidebar_draft.v1", code: key, executionId })).json().state).toBe("opened");
+  const task = {publishedAction: { id: "1" }, todo: {status:"succeeded"}};
+  for (const [status, actionStatus, sendStatus] of [
+    ["running", undefined, "unknown"], ["outcome_unknown","unknown","unknown"],
+    ["failed","failed","not_sent"], ["succeeded","succeeded","sent"]
+  ]) expect(withSendStatus({...task, execution:{status, actionStatus}})).toMatchObject({...task, sendStatus});
+  expect(withSendStatus({...task, execution:null})).toMatchObject({...task, sendStatus:"unknown"});
+  expect(withSendStatus({...task,publishedAction:{id:"2"}})).not.toHaveProperty("sendStatus");
 });

@@ -21,3 +21,11 @@
 - 运行 `pnpm test` 验证[本仓用例](../test-cases/index.md)。需要 Docker，本地启动独立 Redis 容器，随机端口仅绑定回环地址，结束即清理。
 - 运行 `pnpm coverage` 联跑 Mud 的固定任务和终端绑定 HTTP 测试。需要宿主工具目录可解析与 Vitest 同版本的 `@vitest/coverage-v8`。语句范围为本仓全部 `src/*.ts`，排除宿主、测试和脚本。原始报告在 `coverage/coverage-final.json`，计数见 `coverage/coverage-summary.json`。
 - 运行 `pnpm deliver` 将带来源注释的副本写入相邻 maia-mud 的 `src/mint`，再用 `pnpm check:host` 核对文件集合及规范化换行后的内容。若目标有多余文件，先核实来源。交付前记录两仓版本并在 Mud 复验。
+
+## H5 完成与发送状态
+
+侧栏 sendChatMessage 成功后，H5 的 execution/confirm 由 Mint 核对当前执行，再以 task:submit 调用 Stem 内部 page-complete。Stem 按原租约记录完成，幂等接受同一次回调。持久化完成后才开放填入回执。开聊回调只确认导航。终端不回报也保留已完成，超时不重放。
+
+任务详情请求包含已发布动作时，固定发送动作另有 sendStatus。未取得结果或无法确认时为 unknown，终端明确成功为 sent、明确未发出为 not_sent。此值不改变 H5 已完成的业务状态。
+
+POST /api/mint/v1/entity-state 使用账号绑定的短期密钥，接受登记接口、执行 ID 和本轮码，只返回对应码和 waiting/opened。mint.open_chat.v1 对应 preparing，mint.sidebar_draft.v1 对应 running。等待后再次检查活跃执行。接口不下发联系人、正文或密钥。

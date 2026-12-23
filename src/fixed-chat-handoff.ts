@@ -1,3 +1,5 @@
+import type { FixedTaskClient } from "../contracts/fixed-task-authority.js";
+import type { ActiveTodos } from "./active.js";
 import { maximumLeaseLifetime } from "./active.js";
 import { randomBytes } from "node:crypto";
 import { Type, type Static } from "typebox";
@@ -48,11 +50,24 @@ function sameTarget(left: ChatHandoffInput, right: ChatHandoffInput) {
   });
 }
 
+export function pageCompletion(active: ActiveTodos, client: Pick<FixedTaskClient, "completePage">) {
+  return async (target: ChatHandoffInput) => {
+    const { currentTask } = await active.current(target);
+    const { tenantId, terminalId, accountId, bindingVersion, executionId } = target;
+    if (!currentTask || currentTask.stage !== "running" || currentTask.executionId !== executionId ||
+        currentTask.targetId !== target.targetId || currentTask.recipientRef !== target.recipientRef)
+      throw new MudError("CONFLICT");
+    if (!client.completePage) throw new MudError("UNAVAILABLE");
+    await client.completePage({ tenantId, terminalId, accountId, bindingVersion, executionId, taskId: currentTask.taskId });
+  };
+}
+
 export function createFixedChatHandoff(
   proofs: WorkbenchAccountProofStore,
   records: Pick<ReturnType<typeof createInstallRecords>, "seal" | "openRecord">,
   isExternalCustomer: (target: ChatHandoffInput) => Promise<boolean>,
   now = Date.now,
+  completePage?: (target: ChatHandoffInput) => Promise<void>,
 ) {
   const key = (purpose: string, code: string) => digest(`${purpose}:${code}`);
   const executionKey = (id: string, step?: "sidebar_draft") => (step ? `${id}:${step}` : id);
@@ -163,6 +178,9 @@ export function createFixedChatHandoff(
       const { target } = offer;
       const opened = await read<ChatHandoffInput>(openedPurpose, code, ChatHandoffInputSchema);
       if (opened && sameTarget(opened, target)) return;
+      // Make H5 completion durable before exposing the receipt to readers.
+      // A retry acknowledges this same invocation, never another SDK call.
+      if (target.step === "sidebar_draft" && completePage) await completePage(target);
       try {
         await save(openedPurpose, code, target, offer.expiresAt);
       } catch (error) {
