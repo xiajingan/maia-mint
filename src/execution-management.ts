@@ -63,6 +63,9 @@ export function project(row:Pick<typeof lines.$inferSelect,"completed"|"sendStat
  if(e.version===row.sendVersion&&row.sendStatus!==e.status)throw new MudError("CONFLICT");
  return e.version>row.sendVersion?{...row,sendVersion:e.version,sendStatus:e.status}:row;
 }
+export function handoffStatus(row:{completed:boolean;handoffVersion:number}){
+ return row.completed?"completed":row.handoffVersion>0?"failed":"queued";
+}
 const owned=({tenantId,userId}:Subject)=>and(eq(tasks.tenantId,BigInt(tenantId)),eq(tasks.ownerId,BigInt(userId)));
 const purpose=(todoId:bigint)=>"mint:todo:"+todoId;
 export function createManagement(d:{
@@ -145,12 +148,12 @@ export function createManagement(d:{
    const results=s.targets.map(({name,targetId,targetLineId})=>{
     const l=facts.find(f=>String(f.lineId)===targetLineId);
     if(!l)throw new MudError("UNAVAILABLE");
-    return {name,targetId,status:l.completed?"completed":"queued",sendStatus:l.sendStatus};
+    return {name,targetId,status:handoffStatus(l),sendStatus:l.sendStatus};
    });
    const completedCount=results.filter(x=>x.status==="completed").length;
    return {taskId:s.taskId,accountId:s.accountId,type:"execution_template",templateId:s.template.templateId,
     templateVersion:s.template.templateVersion,templateName:s.template.name,createdAt:new Date(Number(createdAt)).toISOString(),
-    targetCount:results.length,completedCount,status:completedCount===results.length?"completed":completedCount?"running":"queued",
+    targetCount:results.length,completedCount,status:completedCount===results.length?"completed":results.some(x=>x.status==="failed")?"needs_attention":completedCount?"running":"queued",
     ...(taskId&&{items:results})};
   }));
   return {items,...(rows.length>20&&{nextCursor:items.at(-1)!.taskId})};
