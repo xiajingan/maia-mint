@@ -30,7 +30,9 @@ export function createFixedTasks({
   listAccounts,
   builtin,
   searchRecipients,
+  management,
 }: {
+  management?:import('./execution-management.js').Management;
   builtin?: import("../application/work-plugins.js").WorkPlugins["builtin"];
   searchRecipients?: ReturnType<typeof import("../application/bound-customer.js").createRecipientSearch>;
   store: BindingStore;
@@ -126,15 +128,18 @@ export function createFixedTasks({
   }
 
   return {
+    management,
+    access,
+    sendAccount,
     async retry(actor: Subject, input: { taskId: string; executionId: string }) {
       if (!client.retry) throw new MudError("UNAVAILABLE");
       return client.retry({ ...input, access: await access(actor) });
     },
     async recipients(actor: Subject, input: SearchWecomRecipients) {
       await access(actor);
-      if (!builtin || !searchRecipients) throw new MudError("UNAVAILABLE");
+      if (!searchRecipients) throw new MudError("UNAVAILABLE");
       const scope = await sendAccount(actor, input.accountId);
-      await builtin(actor, "send");
+      if (!management) await builtin?.(actor, "send");
       const result = await searchRecipients(scope, input);
       await access(actor);
       return result;
@@ -198,6 +203,10 @@ export function createFixedTasks({
     },
     async publish(actor: Subject, input: PublishFixedTask) {
       await access(actor);
+      if(input.type==="execution_template"){
+        if(!management)throw new MudError("UNAVAILABLE");
+        return management.publish(actor,input,await sendAccount(actor,input.accountId));
+      }
       if (input.type === "wecom_send") {
         if (!input.text.trim()) throw new MudError("INVALID_INPUT");
         if (!builtin) throw new MudError("INCOMPATIBLE");
@@ -214,9 +223,12 @@ export function createFixedTasks({
           handoffRequired: true,
         });
       }
-      if (input.type === "action_flow") {
+      if (input.type === "action_flow"||input.type==="desktop_action") {
         if (!flows) throw new MudError("INCOMPATIBLE");
-        const { fixedDefinition, text } = await flows.resolve(actor, input.action, input.inputs);
+        if(input.type==="desktop_action"&&!management)throw new MudError("UNAVAILABLE");
+        const { fixedDefinition, text } = input.type==="desktop_action"
+          ?await management!.assets.resolveAction(actor,input.actionId,input.actionVersion,input.inputs)
+          :await flows.resolve(actor, input.action, input.inputs);
         if ("terminalId" in input) {
           if (!terminalFlow(fixedDefinition)) throw new MudError("INCOMPATIBLE");
           await store.transaction((tx) => ownTerminal(tx, actor, input.terminalId));

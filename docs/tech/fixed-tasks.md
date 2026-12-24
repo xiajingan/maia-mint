@@ -1,4 +1,12 @@
-# 固定单聊与活跃待办
+# 模板任务与固定单聊
+
+## 模板任务
+
+- Mint 以源码交付至 Mud 进程，使用独立的 mint_tasks、mint_account_todos、mint_targets 表。提交选择已发布模板版本、一个执行账号和 1 至 32 个客户。按租户、发起人、请求号幂等，换参冲突。同事务冻结目标、内容、主动作和组件版本，快照加密。注册失败由后台重试。
+- Stem 按目标行分配执行项，人工与设备互斥。H5 经同源账号会话适配器调用 Stem 当前项、步骤与确认。填入成功即完成，页面展示下一位，等待点击。设备回报发送结果可晚于完成，两者分别计版本。人工发送状态未知，任务不跟踪送达。
+- Mint 收到经过服务认证的 /internal/mint/v1/execution-events 后校验任务、账号待办、目标行和执行项。按事实版本幂等更新。/api/mint/v1/execution-tasks 及其详情按发起人与空间隔离，汇总目标行，不累计尝试次数。
+
+## 历史固定单聊
 
 [总仓交接约定](../../../docs/iterations/2026-12-plugin-action/mint-execution.md)规定派发顺序。Mint 挂载在 Mud 的 Fastify 进程内。宿主提供登录、授权、绑定、客户查询、版本解析、服务凭据和加密记录。Stem 保存执行事实并串行派发，Mint 只保留读页面所需的当前值。
 
@@ -7,7 +15,7 @@
 - `src/routes.ts` 和 `src/fixed-tasks.ts` 处理任务提交、重试、候选人、列表、详情、受影响任务与终端队列。提交按稳定请求号交给 Stem。公共授权查询仍在 Mud 路径。
 - `POST /internal/mint/v1/dispatch` 要求 Stem 的 `task:authority` 和严格 JSON。先按执行与步骤登记交接码，再写入账号当前待办。`preparing` 开聊，`running` 只接受新版动作和外部客户，`closed` 清空载荷。写入冲突不确认派发。
 - `POST /internal/mint/v1/active-todos` 处理准备或观察交接结果。主动派发的凭证随原租约到期，普通准备的凭证最多 45 秒。相同执行和步骤不能换码或重复获取 SDK 调用许可。回执绑定浏览器、目标与步骤。
-- `src/account-routes.ts` 挂载 `/api/mint/v1/wecom/account/execution` 及步骤、确认入口。Mud 从会话取得账号，重新核对身份、租户、实例、终端和绑定。只读取该账号的当前执行，空读不猜测下一条。
+- `src/account-routes.ts` 挂载 `/api/stem/v2/h5/execution` 及步骤、确认入口。Mud 从会话取得账号，重新核对身份、租户、实例、终端和绑定。只读取该账号的当前执行，空读不猜测下一条。
 
 ## Redis 水位
 

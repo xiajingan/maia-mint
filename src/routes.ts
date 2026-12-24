@@ -1,3 +1,4 @@
+import { ExecutionEvent } from "./execution-management.js";
 import { EventSchema, type MintEvent } from "./active-store.js";
 import type { ActiveTodos } from "./active.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
@@ -139,6 +140,61 @@ export function registerFixedTaskRoutes(
   function service() {
     if (!tasks) throw new MudError("UNAVAILABLE");
     return tasks;
+  }
+  if(tasks?.management && stem){
+    const m=tasks.management;
+    const timer=setInterval(()=>void m.recover().catch(()=>app.log.warn("Mint 待办分发待重试")),15000);
+    timer.unref();
+    app.addHook("onClose",async()=>{clearInterval(timer);});
+    const base="/api/mint/v1/execution-tasks";
+    app.get<{Querystring:{cursor?:string}}>(base,{schema:{hide:true,querystring:Type.Object({cursor:Type.Optional(IdSchema)},{additionalProperties:false})}},async(req,reply)=>{
+      const actor=await subject(req.headers.authorization);
+      await tasks.access(actor);
+      void reply.header("Cache-Control","private, no-store");
+      return m.list(actor,req.query.cursor);
+    });
+    app.get<{Params:{taskId:string}}>(base+"/:taskId",{schema:{hide:true,params:TaskIdSchema}},async(req,reply)=>{
+      const actor=await subject(req.headers.authorization);
+      await tasks.access(actor);
+      void reply.header("Cache-Control","private, no-store");
+      const [task]=(await m.list(actor,undefined,req.params.taskId)).items;
+      if(!task)throw new MudError("NOT_FOUND");
+      return task;
+    });
+    const authorize=async(req:FastifyRequest)=>{
+      await stem.authorize(req.headers.authorization,"task:authority");
+      requireJson(req);
+    };
+    app.post<{Body:Static<typeof ExecutionEvent>}>("/internal/mint/v1/execution-events",{
+      config:{terminalRoute:true},onRequest:authorize,validatorCompiler:()=>ajv.compile(ExecutionEvent),
+      schema:{hide:true,body:ExecutionEvent}
+    },req=>m.receive(req.body));
+    const scope=Type.Object({
+      tenantId:IdSchema,ownerWorkspaceId:IdSchema,ownerUserId:IdSchema,accountId:IdSchema,
+      terminalId:IdSchema,instanceId:IdSchema,bindingVersion:Type.Integer({minimum:1}),
+      targetId:Type.Optional(IdSchema),recipientRef:Type.Optional(Type.String({minLength:1,maxLength:191})),
+      templateId:IdSchema,templateVersion:Type.Integer({minimum:1}),manifestDigest:Type.String({minLength:32,maxLength:128})
+    },{additionalProperties:false});
+    for(const op of ["authorize","bundle"]){
+      app.post<{Body:Static<typeof scope>}>("/internal/mud/v1/executions/"+op,{
+        config:{terminalRoute:true},onRequest:authorize,validatorCompiler:()=>ajv.compile(scope),schema:{hide:true,body:scope}
+      },async req=>{
+        const b=req.body;
+        const actor={userId:b.ownerUserId,tenantId:b.tenantId};
+        await tasks.access(actor);
+        const s=await tasks.sendAccount(actor,b.accountId);
+        if(s.terminalId!==b.terminalId||s.bindingVersion!==b.bindingVersion||s.instanceId!==b.instanceId||
+          b.ownerWorkspaceId!==b.tenantId)throw new MudError("FORBIDDEN");
+        if(b.targetId||b.recipientRef){
+          if(!b.targetId||!b.recipientRef)throw new MudError("FORBIDDEN");
+          const [target]=await m.recipients(s,[b.targetId]);
+          if(target?.recipientRef!==b.recipientRef)throw new MudError("FORBIDDEN");
+        }
+        const a=await m.assets.resolve(actor,b.templateId,b.templateVersion);
+        if(a.manifestDigest!==b.manifestDigest)throw new MudError("FORBIDDEN");
+        return op==="bundle"?{bundle:a.bundle,tracePlan:a.tracePlan}:{authorized:true};
+      });
+    }
   }
   const retry = Type.Object({ taskId: IdSchema, executionId: IdSchema }, { additionalProperties: false });
   app.post<{ Body: { taskId: string; executionId: string } }>(

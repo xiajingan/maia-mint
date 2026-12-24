@@ -12,7 +12,7 @@ import {
 } from "../contracts/wecom-account.js";
 import { pageHeader, pageContext, sessionCookie } from "../http/wecom-account.js";
 
-export const accountPath = "/api/mint/v1/wecom/account";
+export const accountPath = "/api/stem/v2/h5";
 export function registerAccountTasks(
   app: FastifyInstance,
   account: () => WecomAccountService,
@@ -40,6 +40,7 @@ export function registerAccountTasks(
           page,
           true,
           req.body.includeLaunch,
+          req.body.sidebarRecipient,
         );
         if (result.currentTask?.stage === "preparing")
           pageContext(req, reply)?.(result.currentTask.executionId, "task", Date.now() + 30_000);

@@ -6,13 +6,13 @@
 
 ## 1. 定位与边界
 
-Mint 将单目标发送、联系人/群群发和获准群管理意图整理为 Stem Task Command，负责草稿、目标解析、去重、影响预览、发送时间安排和只读结果投影。公共目标/内容/定义归 Mud，权威快照、Confirmation、Todo/Execution 归 Stem，Mint 不直控 Celt/Vine。
+Mint 将单目标发送、联系人/群群发和获准群管理意图整理为 Stem Task Command，负责草稿、目标解析、去重、影响预览、发送时间安排和只读结果投影。模板链路由 Mint 保存 Task、按执行账号划分的 Todo 和冻结目标。Mud 提供账号、授权与资产，Stem 保存 Execution、ExecutionAttempt、步骤及回执，Mint 不直控 Celt/Vine。
 
 业务范围、目标排除和确认见[群发与素材](../docs/product/constraints/reach.md)；草稿只保存未完成任务，不是可反复套用的模板。Workflow、暂停、多账号、标签及周期能力按[当前范围](../docs/product/mint/overview.md#当前范围与技术入口)采用，不复活业务回放或预设平台。
 
 Mint 是业务 App，与 Tea 共用每渠道唯一的 ChannelApp 和对应企业实例。安装后联系人由 Mud 自动同步，Celt 登录核对后登记执行账号；Mint 首个任务不要求开通 Tea 存档。客户添加 US-092 是 draft，平台能力与交互确认前不开放。
 
-现行[固定单聊模块](docs/tech/fixed-tasks.md)只覆盖单目标提交、列表与详情、终端队列、交接和活跃待办。下文的批量预览、安排、独立提交与投影记录为后续设计。
+现行[任务模块](docs/tech/fixed-tasks.md)支持按模板向同一账号的多个目标提交，也保留固定单聊历史记录。下文的批量预览、安排、独立提交与投影记录为后续设计。
 
 ## 2. 结构与数据
 
