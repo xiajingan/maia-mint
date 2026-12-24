@@ -9,8 +9,7 @@ import type {Subject} from "../contracts/index.js";
 import type {SecretRecord} from "../domain/wecom.js";
 import {digest,type InstallRecords} from "../application/wecom-install-records.js";
 import type {StemTerminals} from "../infrastructure/stem-terminals.js";
-import type {WorkPlugins} from "../application/work-plugins.js";
-import type {PublishFixedTask} from "../contracts/fixed-task-authority.js";
+import type {AutomationAssets} from "../application/automation-assets.js";
 import type {createRecipientSnapshot} from "../application/bound-customer.js";
 const key=(s:string)=>bigint(s,{mode:"bigint"}).notNull();
 const tasks=mysqlTable("mint_tasks",{
@@ -44,7 +43,12 @@ export const ExecutionEvent=Type.Object({
  occurredAt: Type.String({format:"date-time"})},{additionalProperties:false});
 type Event=Static<typeof ExecutionEvent>;
 type Registration=Static<typeof Snapshot>;
-type Input=Extract<PublishFixedTask,{type:"execution_template"}>;
+export const CreateTaskSchema=Type.Object({
+ accountId:id, templateId:id, templateVersion:version,
+ targetIds:Type.Array(id,{minItems:1,maxItems:32,uniqueItems:true}),
+ text:Type.String({minLength:1,maxLength:1000}),requestId:Type.String({format:"uuid"})
+},{additionalProperties:false});
+export type Input=Static<typeof CreateTaskSchema>;
 export function validateRegistration(s:Registration,r:unknown){
  if(!Check(Registered,r)||r.todoId!==s.todoId||r.items.length!==s.targets.length||
  new Set(r.items.map(x=>x.executionId)).size!==s.targets.length||
@@ -70,7 +74,7 @@ const owned=({tenantId,userId}:Subject)=>and(eq(tasks.tenantId,BigInt(tenantId))
 const purpose=(todoId:bigint)=>"mint:todo:"+todoId;
 export function createManagement(d:{
  db:Pick<ReturnType<typeof drizzle>, 'select'|'transaction'>;records:InstallRecords;next:()=>Promise<string>;
- stem:StemTerminals;assets: WorkPlugins["assets"];recipients:ReturnType<typeof createRecipientSnapshot>;
+ stem:StemTerminals;assets: AutomationAssets;recipients:ReturnType<typeof createRecipientSnapshot>;
 }){
  const {db,records,next,stem,assets}=d;
  const open=(r:typeof todos.$inferSelect)=>records.openRecord<Registration>(r.snapshot,purpose(r.todoId),Snapshot);
@@ -151,7 +155,7 @@ export function createManagement(d:{
     return {name,targetId,status:handoffStatus(l),sendStatus:l.sendStatus};
    });
    const completedCount=results.filter(x=>x.status==="completed").length;
-   return {taskId:s.taskId,accountId:s.accountId,type:"execution_template",templateId:s.template.templateId,
+   return {taskId:s.taskId,accountId:s.accountId,templateId:s.template.templateId,
     templateVersion:s.template.templateVersion,templateName:s.template.name,createdAt:new Date(Number(createdAt)).toISOString(),
     targetCount:results.length,completedCount,status:completedCount===results.length?"completed":results.some(x=>x.status==="failed")?"needs_attention":completedCount?"running":"queued",
     ...(taskId&&{items:results})};

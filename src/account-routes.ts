@@ -32,28 +32,11 @@ export function registerAccountTasks(
     async (req, reply) => {
       void reply.header("Cache-Control", "private, no-store");
       const page = pageHeader(req);
-      if (req.body.includeInternal) {
-        const result = await account().execution(
-          req.body.context,
-          sessionCookie(req, req.body.context),
-          req.body.includeHostConfig,
-          page,
-          true,
-          req.body.includeLaunch,
-          req.body.sidebarRecipient,
-        );
-        if (result.currentTask?.stage === "preparing")
-          pageContext(req, reply)?.(result.currentTask.executionId, "task", Date.now() + 30_000);
-        return result;
-      }
-      return page === undefined
-        ? account().execution(req.body.context, sessionCookie(req, req.body.context), req.body.includeHostConfig)
-        : account().execution(
-            req.body.context,
-            sessionCookie(req, req.body.context),
-            req.body.includeHostConfig,
-            page,
-          );
+      const result=await account().execution(req.body.context,sessionCookie(req,req.body.context),
+        page,req.body.includeLaunch,req.body.sidebarRecipient);
+      if (result.currentTask?.stage === "preparing")
+        pageContext(req, reply)?.(result.currentTask.executionId, "task", Date.now() + 30_000);
+      return result;
     },
   );
   app.post<{ Body: Static<typeof WecomTaskStepInputSchema> }>(

@@ -1,10 +1,7 @@
 # 测试用例索引
 
-模板任务见 tests/execution-management.test.mjs。覆盖目标逐行注册、错误映射拒绝、完成与发送分开投影、重复及乱序。总仓 tests/e2e/execution-template-loopback.test.mjs 串联签名、账号互斥、H5 确认和设备回报。
+- [模板任务](../../tests/tasks.test.mjs)覆盖唯一入口、拒绝旧类型、账号分页、绑定变化、撤权与错误请求。
+- [执行投影](../../tests/execution-management.test.mjs)覆盖逐行注册、交接与发送分开、乱序重放。
+- [跨仓回环](../../../tests/e2e/execution-template-loopback.test.mjs)覆盖真实签发、提交幂等、四目标串行、手动与设备互斥和执行回执。
 
-来源见[业务职责](../../../docs/product/mint/overview.md)及[固定单聊模块](../tech/fixed-tasks.md)。
-
-| 编号 | 标题 | 优先级 | 故事 |
-|---|---|---|---|
-| [TC-001](TC-001.md) | 当前待办按账号和有效租约隔离 | P0 | US-016 |
-| [TC-002](TC-002.md) | 开聊和填入按阶段单次授权 | P0 | US-016 |
+用 node scripts/check.mjs test 运行本仓用例。

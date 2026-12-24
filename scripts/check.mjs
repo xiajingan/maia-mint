@@ -36,7 +36,7 @@ try {
     await cp("tests", join(stage, "tests"), { recursive: true });
     const args = ["run"];
     if (mode === "coverage") {
-      for (const file of ["support.ts", "fixed-tasks.test.ts", "terminal-binding-http.test.ts"])
+      for (const file of ["support.ts", "system-action-fixture.ts", "terminal-binding-http.test.ts"])
         await copyFile(join(host, "tests", file), join(stage, "tests", file));
       args.push(
         "--coverage",

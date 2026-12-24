@@ -4,7 +4,7 @@
 
 技术栈：TypeScript / Node.js / Fastify；具体版本见[技术栈基线](../docs/architecture/technology-stack.md)。
 
-当前已实现[固定单聊提交与活跃待办](docs/tech/fixed-tasks.md)。Mint 独立维护模块源码，与 Mud 共进程发布。批量选择、预览与群发仍属规划。阶段和流程入口见[总仓状态](../AGENTS.md#当前状态)。
+当前已实现[模板任务与账号待办](docs/tech/fixed-tasks.md)。Mint 独立维护模块源码，与 Mud 共进程发布。当前支持一个账号和多个客户，按标签筛选与多账号群发仍属规划。阶段和流程入口见[总仓状态](../AGENTS.md#当前状态)。
 
 ## 阅读入口
 
