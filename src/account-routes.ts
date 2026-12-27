@@ -12,6 +12,33 @@ import {
 } from "../contracts/wecom-account.js";
 import { pageHeader, pageContext, sessionCookie } from "../http/wecom-account.js";
 
+// Opt-in, time-limited diagnostics for isolated TEST. Never log request objects,
+// session data, H5 field values, account identifiers or arbitrary header values.
+function observePoll(req: FastifyRequest, reply: import("fastify").FastifyReply, page: string | undefined) {
+  const until = Number(process.env.MAIA_TEST_H5_OBSERVE_UNTIL);
+  if (process.env.MAIA_TEST_TERMINALS !== "1" || !Number.isSafeInteger(until) || until <= Date.now()) return;
+  const host = page === "/account" ? "workbench" : page === "/account/exec/" ? "sidebar" : undefined;
+  if (!host) return;
+  const sample = req.headers["x-maia-h5-rendered"];
+  const rendered = typeof sample === "string" &&
+    /^(?:account|task|other|hidden|(?:entry|form)\.(?:queued|login_completed|ready_for_member))$/.test(sample)
+    ? sample : "unknown";
+  const started = Date.now();
+  let round: string | undefined;
+  let stage = "error";
+  void reply.header("X-Maia-H5-Observe","1");
+  reply.raw.once("finish", () => {
+    const status = reply.statusCode;
+    console.info(JSON.stringify({event:"h5.poll",at:started,host,rendered,status,round,
+      stage: status === 200 ? stage : "error"}));
+  });
+  return (view: Awaited<ReturnType<WecomAccountService["execution"]>>) => {
+    const binding = view.currentBinding;
+    round = binding?.operationId;
+    stage = binding ? binding.stage + "." + binding.authorization : view.currentTask ? "task" : "idle";
+  };
+}
+
 export const accountPath = "/api/stem/v2/h5";
 export function registerAccountTasks(
   app: FastifyInstance,
@@ -32,8 +59,10 @@ export function registerAccountTasks(
     async (req, reply) => {
       void reply.header("Cache-Control", "private, no-store");
       const page = pageHeader(req);
+      const observe = observePoll(req, reply, page);
       const result=await account().execution(req.body.context,sessionCookie(req,req.body.context),
         page,req.body.includeLaunch,req.body.sidebarRecipient);
+      observe?.(result);
       if (result.currentBinding) {
         const {operationId,authorization,validUntil} = result.currentBinding;
         pageContext(req,reply)?.(operationId,authorization,validUntil);
