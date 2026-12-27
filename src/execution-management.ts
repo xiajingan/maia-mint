@@ -3,6 +3,8 @@ import {mysqlTable,bigint,varchar,json,boolean,int} from "drizzle-orm/mysql-core
 import type {drizzle} from "drizzle-orm/mysql2";
 import {Type,type Static} from "typebox";
 import {Check} from "typebox/value";
+import {ExecutionComponentSchema} from "../contracts/automation-assets.js";
+import {validateTemplate} from "../domain/execution-template.js";
 import {MudError} from "../domain/errors.js";
 import {IdSchema as id} from "../contracts/ids.js";
 import type {Subject} from "../contracts/index.js";
@@ -28,9 +30,7 @@ const lines=mysqlTable("mint_targets",{
 });
 const name=Type.String({minLength:1,maxLength:191}),version=Type.Integer({minimum:1});
 export const Template=Type.Object({templateId:id,templateVersion:version,name,actionId:id,actionVersion:version,
- manifestDigest:Type.String({minLength:32,maxLength:128}),components:Type.Array(Type.Object({
- id:Type.String({minLength:1,maxLength:128}),type:Type.Union([Type.Literal("contact"),Type.Literal("text")]),
- version:Type.Literal(1),label:name}),{minItems:2,maxItems:2})});
+ manifestDigest:Type.String({minLength:32,maxLength:128}),components:Type.Array(ExecutionComponentSchema,{minItems:2,maxItems:12})});
 const Snapshot=Type.Object({tenantId:id,terminalId:id,instanceId:id,channelAppId:id,accountId:id,
  bindingVersion:version,taskId:id,todoId:id,ownerWorkspaceId:id,ownerUserId:id,actorUserId:id,
  listVersion:Type.Literal(1),template:Template,targets:Type.Array(Type.Object({targetLineId:id,targetId:id,
@@ -105,6 +105,7 @@ export function createManagement(d:{
   let row=await existing();
   if(!row){
    const a=await assets.resolve(actor,templateId,templateVersion);
+   validateTemplate(a.definition,false);
    const recipients=await d.recipients(scope,targetIds);
    const taskId=await next(),todoId=await next();
    const targets=await Promise.all(recipients.map(async r=>({...r,targetLineId:await next(),text})));

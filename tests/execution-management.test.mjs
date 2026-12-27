@@ -1,5 +1,6 @@
 import {test,expect} from 'vitest';
-import {handoffStatus,project, validateRegistration} from '../src/mint/execution-management.js';
+import {Check} from "typebox/value";
+import {Template,handoffStatus,project, validateRegistration} from '../src/mint/execution-management.js';
 const pending={completed:false,sendStatus:"unknown",handoffVersion:0,sendVersion:0};
 test("发送与交接可乱序，重放不回退，不把 Enter 当业务完成",()=>{
  const sent=project(pending,{fact:"send",version:2,status:"sent"});
@@ -24,4 +25,13 @@ test("A/B/C/D 必须一一对应，缺失或重复不得切成已分配",()=>{
  expect(()=>check(rows.slice(1))).toThrow();
  expect(()=>check([rows[0],...rows.slice(0,3)])).toThrow();
  expect(()=>check(rows.map(r=>({...r,executionId:"8"})))).toThrow();
+});
+test("账号待办快照保留表单配置并禁止 URL",()=>{
+ const item=(type)=>({type,id:type,label:type,version:1});
+ const snapshot={templateId:"100",templateVersion:1,name:"Chat",actionId:"350",actionVersion:1,
+  manifestDigest:"a".repeat(64),components:[item("contact"),item("text"),{...item("input"),required:true},
+   item("checkbox"),{...item("button"),action:"validate"}]};
+ expect(Check(Template,snapshot)).toBe(true);
+ snapshot.components[4].url="https://example.invalid";
+ expect(Check(Template,snapshot)).toBe(false);
 });
