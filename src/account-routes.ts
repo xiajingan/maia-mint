@@ -34,7 +34,10 @@ export function registerAccountTasks(
       const page = pageHeader(req);
       const result=await account().execution(req.body.context,sessionCookie(req,req.body.context),
         page,req.body.includeLaunch,req.body.sidebarRecipient);
-      if (result.currentTask?.stage === "preparing")
+      if (result.currentBinding) {
+        const {operationId,authorization,validUntil} = result.currentBinding;
+        pageContext(req,reply)?.(operationId,authorization,validUntil);
+      } else if (result.currentTask?.stage === "preparing")
         pageContext(req, reply)?.(result.currentTask.executionId, "task", Date.now() + 30_000);
       return result;
     },
