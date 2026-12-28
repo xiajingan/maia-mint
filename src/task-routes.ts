@@ -1,3 +1,4 @@
+import { Redemption } from "./followup-contracts.js";
 import { ExecutionEvent, CreateTaskSchema } from "./execution-management.js";
 import type { Tasks } from "./tasks.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
@@ -43,11 +44,26 @@ export function registerTaskRoutes(
     templateId: IdSchema,
     templateVersion: Type.Integer({ minimum: 1 }),
     templateName: Type.String(),
+    purpose: Type.Optional(Type.Literal("customer_followup")),
+    expiresAt: Type.Optional(Type.Integer()),
+    stoppedAt: Type.Optional(Type.Integer()),
+    stopReason: Type.Optional(
+      Type.Union([Type.Literal("cancelled"), Type.Literal("expired")]),
+    ),
+    pendingConfirmation: Type.Optional(Type.Boolean()),
     createdAt: Type.String(),
     targetCount: Type.Integer({ minimum: 1, maximum: 32 }),
     completedCount: Type.Integer({ minimum: 0, maximum: 32 }),
     status: Type.String({
-      enum: ["queued", "running", "completed", "needs_attention"],
+      enum: [
+        "queued",
+        "running",
+        "completed",
+        "needs_attention",
+        "partial_success",
+        "failed",
+        "cancelled",
+      ],
     }),
   });
   const detail = Type.Object({
@@ -56,8 +72,19 @@ export function registerTaskRoutes(
       Type.Object({
         targetId: IdSchema,
         name: Type.String(),
-        status: Type.String({ enum: ["queued", "completed", "failed"] }),
-        sendStatus: Type.String({ enum: ["sent", "not_sent", "unknown"] }),
+        status: Type.String({
+          enum: ["queued", "completed", "failed", "cancelled", "expired"],
+        }),
+        sendStatus: Type.Optional(
+          Type.String({ enum: ["sent", "not_sent", "unknown"] }),
+        ),
+        followup: Type.Optional(
+          Type.Object({
+            notes: Type.String(),
+            needsFollowUp: Type.Boolean(),
+            submittedAt: Type.Integer(),
+          }),
+        ),
       }),
       { maxItems: 32 },
     ),
@@ -176,6 +203,62 @@ export function registerTaskRoutes(
       return task;
     },
   );
+  const impact = Type.Object(
+    {
+      draftCount: Type.Integer({ minimum: 0, maximum: 32 }),
+      revision: Type.Integer({ minimum: 0, maximum: 2147483647 }),
+    },
+    { additionalProperties: false },
+  );
+  app.get<{ Params: Static<typeof TaskIdSchema> }>(
+    base + "/:taskId/cancellation",
+    {
+      schema: {
+        operationId: "previewExecutionTaskCancellation",
+        security,
+        params: TaskIdSchema,
+        response: { 200: impact },
+      },
+    },
+    async (req, reply) => {
+      void reply.header("Cache-Control", "private, no-store");
+      return service().management.followups.preview(
+        await subject(req.headers.authorization),
+        req.params.taskId,
+      );
+    },
+  );
+  app.post<{
+    Params: Static<typeof TaskIdSchema>;
+    Body: Static<typeof impact>;
+  }>(
+    base + "/:taskId/cancel",
+    {
+      validatorCompiler: ({ schema }) => ajv.compile(schema),
+      schema: {
+        operationId: "cancelExecutionTask",
+        security,
+        params: TaskIdSchema,
+        body: impact,
+        response: {
+          200: Type.Object({
+            status: Type.String({
+              enum: ["cancelled", "expired", "completed"],
+            }),
+          }),
+        },
+      },
+    },
+    async (req, reply) => {
+      requireJson(req);
+      void reply.header("Cache-Control", "private, no-store");
+      return service().management.followups.cancel(
+        await subject(req.headers.authorization),
+        req.params.taskId,
+        req.body,
+      );
+    },
+  );
   if (tasks?.management && stem) {
     const m = tasks.management;
     const timer = setInterval(
@@ -200,8 +283,19 @@ export function registerTaskRoutes(
       },
       (req) => m.receive(req.body),
     );
+    app.post<{ Body: Static<typeof Redemption> }>(
+      "/internal/mint/v1/followups/reconcile",
+      {
+        config: { terminalRoute: true },
+        onRequest: authorize,
+        validatorCompiler: () => ajv.compile(Redemption),
+        schema: { hide: true, body: Redemption },
+      },
+      (req) => m.followups.reconcile(req.body),
+    );
     const scope = Type.Object(
       {
+        purpose: Type.Optional(Type.Literal("customer_followup")),
         tenantId: IdSchema,
         ownerWorkspaceId: IdSchema,
         ownerUserId: IdSchema,
@@ -245,6 +339,16 @@ export function registerTaskRoutes(
             const [target] = await m.recipients(s, [b.targetId]);
             if (target?.recipientRef !== b.recipientRef)
               throw new MudError("FORBIDDEN");
+          }
+          if (b.purpose === "customer_followup") {
+            if (op !== "authorize") throw new MudError("FORBIDDEN");
+            const manual = await m.assets.resolveManual(actor, {
+              id: b.templateId,
+              version: b.templateVersion,
+            });
+            if (!manual || manual.manifestDigest !== b.manifestDigest)
+              throw new MudError("FORBIDDEN");
+            return { authorized: true };
           }
           const a = await m.assets.resolve(
             actor,

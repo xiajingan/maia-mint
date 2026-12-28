@@ -76,6 +76,11 @@ export function createTasks({
     };
   }
 
+  management.followups?.setAccess(async (actor, accountId) => {
+    await access(actor);
+    return sendAccount(actor, accountId);
+  });
+
   return {
     access,
     sendAccount,
