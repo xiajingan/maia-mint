@@ -43,7 +43,7 @@ function observePoll(
   const sample = req.headers["x-maia-h5-rendered"];
   const rendered =
     typeof sample === "string" &&
-    /^(?:account|task|other|hidden|(?:entry|form)\.(?:queued|login_completed|ready_for_member))$/.test(
+    /^(?:account|task|other|hidden|followup\.(?:editable|waiting)|(?:entry|form)\.(?:queued|login_completed|ready_for_member))$/.test(
       sample,
     )
       ? sample
@@ -71,9 +71,11 @@ function observePoll(
     round = binding?.operationId;
     stage = binding
       ? binding.stage + "." + binding.authorization
-      : view.currentTask
-        ? "task"
-        : "idle";
+      : "currentForm" in view && view.currentForm
+        ? "followup." + view.currentForm.mode + (view.currentForm.enabled ? ".ready" : ".waiting")
+        : view.currentTask
+          ? "task"
+          : "idle";
   };
 }
 
