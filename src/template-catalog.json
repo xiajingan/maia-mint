@@ -1,0 +1,170 @@
+{
+  "components": [
+    {
+      "type": "contact",
+      "name": "联系人",
+      "environment": "wecom",
+      "description": "在工作台点按打开当前执行对应的客户会话。",
+      "outputs": [
+        {
+          "key": "label",
+          "name": "组件名称",
+          "type": "string",
+          "description": "模板保存的组件名称，非用户输入。"
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "name": "内容输入",
+      "environment": "wecom",
+      "description": "在匹配的客户侧边栏点按，填入聊天输入框。单聊取任务正文，跟进取组件文案。",
+      "outputs": [
+        {
+          "key": "label",
+          "name": "组件名称",
+          "type": "string",
+          "description": "模板保存的组件名称，非用户输入。"
+        },
+        {
+          "key": "content",
+          "name": "固定文案",
+          "type": "string",
+          "description": "跟进组件配置的固定文字，不含会话中的内容。"
+        }
+      ]
+    },
+    {
+      "type": "input",
+      "name": "输入框",
+      "environment": "wecom",
+      "description": "收集一段文字，可设置占位和必填。",
+      "outputs": [
+        {
+          "key": "label",
+          "name": "组件名称",
+          "type": "string",
+          "description": "模板保存的组件名称，非用户输入。"
+        },
+        {
+          "key": "value",
+          "name": "输入值",
+          "type": "string",
+          "description": "当前填写的文字。"
+        }
+      ]
+    },
+    {
+      "type": "checkbox",
+      "name": "复选框",
+      "environment": "wecom",
+      "description": "选择是否同意或需要跟进。",
+      "outputs": [
+        {
+          "key": "label",
+          "name": "组件名称",
+          "type": "string",
+          "description": "模板保存的组件名称，非用户输入。"
+        },
+        {
+          "key": "checked",
+          "name": "选中状态",
+          "type": "boolean",
+          "description": "选中为真，未选中为假。"
+        }
+      ]
+    },
+    {
+      "type": "button",
+      "name": "按钮",
+      "environment": "wecom",
+      "description": "执行本地校验、重置或调用一个已登记的接口。",
+      "outputs": [
+        {
+          "key": "label",
+          "name": "组件名称",
+          "type": "string",
+          "description": "模板保存的组件名称，非用户输入。"
+        }
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "id": "mint.followup.save",
+      "name": "保存跟进记录",
+      "effect": "保存本人的草稿，继续停留在当前客户",
+      "receipt": "followup.saved",
+      "eligibleForCompletion": false,
+      "purpose": "customer_followup",
+      "modes": [
+        "manual"
+      ],
+      "inputs": [
+        {
+          "key": "notes",
+          "name": "跟进内容",
+          "type": "string",
+          "required": true,
+          "description": "最多 2000 字，允许保存空草稿。"
+        },
+        {
+          "key": "needsFollowUp",
+          "name": "需要后续跟进",
+          "type": "boolean",
+          "required": false,
+          "description": "取复选框的选中状态。纯人工模板可省略，默认不跟进。"
+        }
+      ]
+    },
+    {
+      "id": "mint.followup.submit",
+      "name": "提交跟进记录",
+      "effect": "正式提交，完成当前执行项",
+      "receipt": "followup.submitted",
+      "eligibleForCompletion": true,
+      "purpose": "customer_followup",
+      "modes": [
+        "manual",
+        "automatic"
+      ],
+      "inputs": [
+        {
+          "key": "notes",
+          "name": "跟进内容",
+          "type": "string",
+          "required": true,
+          "description": "最多 2000 字，提交时须非空，自动执行只能取输入框的值。"
+        },
+        {
+          "key": "needsFollowUp",
+          "name": "需要后续跟进",
+          "type": "boolean",
+          "required": false,
+          "description": "取复选框的选中状态。纯人工模板可省略，默认不跟进。"
+        }
+      ]
+    },
+    {
+      "id": "mud.account.bind",
+      "name": "提交绑定码",
+      "effect": "仅用于当前账号绑定或重新核验，身份服务核对本轮绑定码。",
+      "receipt": "account.bound",
+      "eligibleForCompletion": false,
+      "purpose": "account_binding",
+      "modes": [
+        "manual",
+        "automatic"
+      ],
+      "inputs": [
+        {
+          "key": "code",
+          "name": "绑定码",
+          "type": "string",
+          "required": true,
+          "description": "固定取绑定模板的绑定码输入框值，仅用于本轮核验。"
+        }
+      ]
+    }
+  ]
+}

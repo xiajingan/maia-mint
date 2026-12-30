@@ -409,7 +409,7 @@ export function createFollowups(
             submit !== (template.completion.button === buttonId)
           )
             throw new MudError("FORBIDDEN");
-          values = mapFollowup(binding.inputs, input.values, submit);
+          values = mapFollowup(binding.inputs, input.values, submit, template.components);
           if (
             template.mode === "automatic" &&
             (!submit ||

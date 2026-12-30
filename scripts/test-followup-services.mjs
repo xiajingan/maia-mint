@@ -103,11 +103,30 @@ try {
       definition.components[0].id = "summary";
       for (const b of definition.bindings) b.inputs.notes = "summary.value";
     }
+    if (templateVersion === 3 || templateVersion === 4) {
+      definition.mainAction = null;
+      definition.mode = "manual";
+      const submit = definition.components.at(-1);
+      definition.components = [submit];
+      definition.bindings = [definition.bindings.at(-1)];
+      definition.bindings[0].inputs = { notes: "submit.label" };
+      if (templateVersion === 4) {
+        definition.components.push(
+          { id:"who", type:"contact", version:1, label:"客户" },
+          { id:"phrase", type:"text", version:1, label:"短语", content:"下周跟进" },
+        );
+        definition.bindings[0].inputs.notes = "phrase.content";
+        definition.sidebarOrder = ["phrase","who","submit"];
+      }
+    }
     return { definition, templateVersion, manifestDigest: String(templateVersion).repeat(64) };
   }
   // Sign the actual system template and action graph using a throwaway test key.
   const state = { assets: [], versions: [] };
   addSystem(state);
+  const customized = state.versions.find(v => v.id === "34").definition;
+  customized.components.push({ id:"phrase", type:"text", version:1, label:"固定短语", content:"仅供页面使用" });
+  customized.sidebarOrder = customized.components.map(c => c.id).reverse();
   const plan = graph(state, "11", { id: "34" });
   const candidate = plan.packageFor("10");
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -455,6 +474,11 @@ try {
   assert.equal(lease.taskId, auto.taskId);
   assert.deepEqual(lease.bundle, bundle);
   assert.equal(lease.template.actionId, "35");
+  assert.equal(lease.template.manifestDigest, candidate.digest);
+  assert.equal(lease.template.sidebarOrder, undefined);
+  assert.equal(lease.template.components.at(-1).content, undefined);
+  assert.equal(before.template.components.at(-1).content, "仅供页面使用");
+  assert.deepEqual(before.template.sidebarOrder, customized.sidebarOrder);
   const { taskId, todoId, executionId, attemptId, dispatchSeq, leaseToken } = lease;
   const receipt = { taskId, todoId, executionId, attemptId, dispatchSeq, leaseToken };
   assert.equal((await device.start(header, receipt)).accepted, true);
@@ -474,8 +498,23 @@ try {
   assert.equal(outcome.items[0].followup.notes, notes);
   assert.equal(outcome.items[0].followup.needsFollowUp, false);
   assert.equal(await current(), undefined);
+  for (const [release, expected] of [[3, "提交并完成"], [4, "下周跟进"]]) {
+    currentRelease = release;
+    const task = await publish(["31"]);
+    const form = await current(sidebar);
+    assert.equal(form.taskId, task.taskId);
+    assert.equal(form.template.components.length, release === 3 ? 1 : 3);
+    const submission = { ...input(form, "submit", 0, ""), values: {} };
+    assert.equal((await invoke(sidebar, submission)).receipt, "followup.submitted");
+    await queue.deliver((id) => failed.push(id));
+    const result = await request("GET", "/" + task.taskId);
+    assert.equal(result.items[0].followup.notes, expected);
+    assert.equal(result.items[0].followup.needsFollowUp, false);
+    assert.equal(await current(), undefined);
+  }
+  assert.deepEqual(failed, []);
   console.log(
-    "Mint / Stem 签名自动跟进、人工互斥、换版、双向 HTTP、授权、双端保存与提交、撤权、停止释放、核对封闭、回执丢失、到期和事件确认通过",
+    "Mint / Stem 单按钮名称、固定文案、侧栏布局与终端投影、 签名自动跟进、人工互斥、换版、双向 HTTP、授权、双端保存与提交、撤权、停止释放、核对封闭、回执丢失、到期和事件确认通过",
   );
 } finally {
   await Promise.allSettled([mint.close(), stem?.close()]);

@@ -7,7 +7,7 @@ export { FollowupTemplate } from "./followup-contracts.js";
 import type { drizzle } from "drizzle-orm/mysql2";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
-import { ExecutionComponentSchema } from "./template-definition.js";
+import { ExecutionComponentSchema, ExecutionTemplateDefinitionSchema } from "./template-definition.js";
 import { validateTemplate } from "./execution-template.js";
 import { MudError } from "../domain/errors.js";
 import { IdSchema as id } from "../contracts/ids.js";
@@ -25,6 +25,7 @@ export const Template = Type.Object({
   actionId: id,
   actionVersion: version,
   manifestDigest: Type.String({ minLength: 32, maxLength: 128 }),
+  sidebarOrder: ExecutionTemplateDefinitionSchema.properties.sidebarOrder,
   components: Type.Array(ExecutionComponentSchema, { minItems: 2, maxItems: 12 }),
 });
 const common = {
@@ -159,7 +160,8 @@ export async function latestTemplate(
   const { definition, templateVersion, manifestDigest } = resolved;
   validateTemplate(definition, false);
   const { name, components, purpose, bindings, completion } = definition;
-  const base = { templateId, templateVersion, manifestDigest, name, components };
+  const base = { templateId, templateVersion, manifestDigest, name, components,
+    ...(definition.sidebarOrder && { sidebarOrder: definition.sidebarOrder }) };
   if (mode) {
     if (purpose !== "customer_followup" || !bindings || !completion) throw new MudError("INCOMPATIBLE");
     const form = { ...base, purpose, bindings, completion };

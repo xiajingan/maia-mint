@@ -1,71 +1,50 @@
 import { Type } from "typebox";
-import type { ExecutionTemplateDefinition as Definition } from "./template-definition.js";
+import { Check } from "typebox/value";
+import { ExecutionComponentSchema, FormBindingSchema, type ExecutionTemplateDefinition as Definition } from "./template-definition.js";
 import { MudError } from "../domain/errors.js";
+import catalog from "./template-catalog.json" with { type: "json" };
 
 const strict = { additionalProperties: false };
-const inputs = [
-  { key: "notes", name: "跟进内容", type: "string", required: true },
-  {
-    key: "needsFollowUp",
-    name: "需要后续跟进",
-    type: "boolean",
-    required: false,
-  },
-];
-export const operations = [
-  {
-    id: "mint.followup.save",
-    name: "保存跟进记录",
-    effect: "保存本人的草稿，继续停留在当前客户",
-    receipt: "followup.saved",
-    eligibleForCompletion: false,
-  },
-  {
-    id: "mint.followup.submit",
-    name: "提交跟进记录",
-    effect: "正式提交，完成当前执行项",
-    receipt: "followup.submitted",
-    eligibleForCompletion: true,
-  },
-].map((operation) => ({
-  ...operation,
-  version: 1 as const,
-  inputs,
-  modes: operation.eligibleForCompletion ? ["manual", "automatic"] : ["manual"],
-  purpose: "customer_followup" as const,
-}));
-export const CatalogSchema = Type.Object(
-  {
-    operations: Type.Array(
-      Type.Object(
-        {
-          id: Type.String(),
-          name: Type.String(),
-          effect: Type.String(),
-          receipt: Type.String(),
-          eligibleForCompletion: Type.Boolean(),
-          purpose: Type.Literal("customer_followup"),
-          modes: Type.Array(Type.String()),
-          inputs: Type.Array(
-            Type.Object(
-              {
-                key: Type.String(),
-                name: Type.String(),
-                type: Type.String(),
-                required: Type.Boolean(),
-              },
-              strict,
-            ),
-          ),
-        },
-        strict,
-      ),
-    ),
-  },
-  strict,
-);
+const parameter = {
+  name: Type.String(),
+  type: Type.Union([Type.Literal("boolean"), Type.Literal("string")]),
+  description: Type.String(),
+};
+export const CatalogSchema = Type.Object({
+  components: Type.Array(Type.Object({
+    type: ExecutionComponentSchema.properties.type,
+    environment: Type.Literal("wecom"),
+    name: Type.String(), description: Type.String(),
+    outputs: Type.Array(Type.Object({
+      ...parameter,
+      key: Type.Union([Type.Literal("label"), Type.Literal("value"), Type.Literal("checked"), Type.Literal("content")]),
+    }, strict)),
+  }, strict)),
+  operations: Type.Array(Type.Object({
+    id: Type.Union([...FormBindingSchema.properties.operation.properties.id.anyOf, Type.Literal("mud.account.bind")]),
+    name: Type.String(), effect: Type.String(), receipt: Type.String(), eligibleForCompletion: Type.Boolean(),
+    purpose: Type.Union([Type.Literal("customer_followup"), Type.Literal("account_binding")]),
+    modes: Type.Array(Type.Union([Type.Literal("manual"), Type.Literal("automatic")])),
+    inputs: Type.Array(Type.Object({
+      ...parameter,
+      key: Type.Union([Type.Literal("notes"), Type.Literal("needsFollowUp"), Type.Literal("code")]),
+      required: Type.Boolean(),
+    }, strict)),
+  }, strict)),
+}, strict);
+if (!Check(CatalogSchema, catalog)) throw new Error("Invalid template authoring catalog");
+export { catalog };
+
 function incompatible(): never {
   throw new MudError("INCOMPATIBLE");
+}
+type Component = Definition["components"][number];
+type Mapping = NonNullable<Definition["bindings"]>[number]["inputs"];
+function sourceType(components: Map<string, Component>, ref: string) {
+  const [id, key, ...more] = ref.split(".");
+  const part = id && components.get(id);
+  if (!part || more.length || (key === "content" && !part.content)) incompatible();
+  return catalog.components.find(c => c.type === part.type)?.outputs.find(o => o.key === key)?.type;
 }
 export function validateForm(def: Definition, draft: boolean) {
   if (def.mode !== (def.mainAction ? "automatic" : "manual")) incompatible();
@@ -73,13 +52,14 @@ export function validateForm(def: Definition, draft: boolean) {
   for (const c of def.components) {
     if (
       ["constructor", "__proto__", "prototype"].includes(c.id) ||
-      !["input", "checkbox", "button"].includes(c.type) ||
       c.action === "bind" ||
-      c.reloginLabel ||
+      c.reloginLabel !== undefined ||
       !c.label.trim() ||
       (c.type === "button") !== (c.action !== undefined) ||
-      (c.placeholder !== undefined && c.type !== "input") ||
-      (c.required !== undefined && c.type === "button")
+      (c.placeholder !== undefined && (c.type !== "input" || !c.placeholder.trim())) ||
+      (c.required !== undefined && !["input", "checkbox"].includes(c.type)) ||
+      (c.content !== undefined && c.type !== "text") ||
+      (!draft && c.type === "text" && !c.content?.trim())
     )
       incompatible();
   }
@@ -91,27 +71,27 @@ export function validateForm(def: Definition, draft: boolean) {
   const first = bindings[0]?.inputs;
   let ends = 0;
   for (const b of bindings) {
-    const op = operations.find((o) => o.id === b.operation.id && o.version === b.operation.version);
+    const op = catalog.operations.find(o => o.id === b.operation.id && o.purpose === def.purpose);
     if (!op || components.get(b.button)?.action !== "invoke") incompatible();
-    const { notes, needsFollowUp } = b.inputs;
-    if (
-      !first ||
-      first.notes !== notes ||
-      first.needsFollowUp !== needsFollowUp ||
-      !notes.endsWith(".value") ||
-      components.get(notes.slice(0, -6))?.type !== "input" ||
-      !needsFollowUp.endsWith(".checked") ||
-      components.get(needsFollowUp.slice(0, -8))?.type !== "checkbox"
-    )
+    // Saved drafts reopen in the same fields on either host.
+    if (!first || first.notes !== b.inputs.notes || first.needsFollowUp !== b.inputs.needsFollowUp)
       incompatible();
+    for (const input of op.inputs) {
+      if (input.key !== "notes" && input.key !== "needsFollowUp") incompatible();
+      const ref = b.inputs[input.key];
+      if (ref === undefined ? input.required : sourceType(components, ref) !== input.type) incompatible();
+    }
     if (op.eligibleForCompletion) {
       ends++;
-      if (def.completion?.button !== b.button || def.completion.receipt !== op.receipt) incompatible();
+      if (!op.modes.includes(def.mode) || def.completion?.button !== b.button || def.completion.receipt !== op.receipt)
+        incompatible();
+      // Celt has a real input target and a declared, unchecked follow-up flag.
+      if (def.mode === "automatic" && (!b.inputs.notes.endsWith(".value") || !b.inputs.needsFollowUp))
+        incompatible();
     }
   }
   if (ends !== 1) incompatible();
 }
-type Mapping = { notes: string; needsFollowUp: string };
 function field(values: Record<string, unknown>, ref: string) {
   const [id, key] = ref.split(".");
   const row = id && Object.hasOwn(values, id) ? values[id] : null;
@@ -119,11 +99,17 @@ function field(values: Record<string, unknown>, ref: string) {
     throw new MudError("INVALID_INPUT");
   return (row as Record<string, unknown>)[key];
 }
-export function mapFollowup(mapping: Mapping, values: Record<string, unknown>, submit: boolean) {
-  const raw = field(values, mapping.notes),
-    flag = field(values, mapping.needsFollowUp);
+export function dynamicSources(mapping: Mapping) {
+  return Object.values(mapping).filter(ref => ref.endsWith(".value") || ref.endsWith(".checked"));
+}
+// Static text comes from the pinned server definition. An HTTP client cannot override it.
+export function mapFollowup(mapping: Mapping, values: Record<string, unknown>, submit: boolean, components: Component[] = []) {
+  const [id, key] = mapping.notes.split(".");
+  const part = components.find(c => c.id === id);
+  const raw = key === "label" || key === "content" ? part?.[key] : field(values, mapping.notes);
+  const flag = mapping.needsFollowUp ? field(values, mapping.needsFollowUp) : false;
   if (
-    Object.keys(values).length !== 2 ||
+    Object.keys(values).length !== dynamicSources(mapping).length ||
     typeof raw !== "string" ||
     typeof flag !== "boolean" ||
     (submit && !raw.trim()) ||
@@ -135,8 +121,8 @@ export function mapFollowup(mapping: Mapping, values: Record<string, unknown>, s
 }
 export function formValues(mapping: Mapping, record: { notes: string; needsFollowUp: boolean }) {
   return {
-    [mapping.notes.slice(0, -6)]: { value: record.notes },
-    [mapping.needsFollowUp.slice(0, -8)]: { checked: record.needsFollowUp },
+    ...(mapping.notes.endsWith(".value") && { [mapping.notes.slice(0, -6)]: { value: record.notes } }),
+    ...(mapping.needsFollowUp && { [mapping.needsFollowUp.slice(0, -8)]: { checked: record.needsFollowUp } }),
   };
 }
 

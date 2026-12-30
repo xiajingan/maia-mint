@@ -8,8 +8,9 @@ for (const file of await readdir(target)) {
   if (!files.includes(file)) throw Error("Unexpected Mint host file: " + file);
 }
 for (const file of files) {
-  if (!file.endsWith(".ts")) throw Error("Unsupported Mint source: " + file);
-  const content =
+  const catalog = file === "template-catalog.json";
+  if (!catalog && !file.endsWith(".ts")) throw Error("Unsupported Mint source: " + file);
+  const content = catalog ? (await readFile(new URL(file, source), "utf8")).replaceAll("\r\n", "\n") :
     "// Generated from maia-mint/src/" +
     file +
     ". Use pnpm deliver in maia-mint.\n" +

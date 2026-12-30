@@ -14,6 +14,7 @@ const template = { templateId: id, templateVersion: version, manifestDigest: has
 const form = {
   ...template,
   name: ExecutionTemplateDefinitionSchema.properties.name,
+  sidebarOrder: ExecutionTemplateDefinitionSchema.properties.sidebarOrder,
   components: ExecutionTemplateDefinitionSchema.properties.components,
   purpose: Type.Literal("customer_followup"),
   bindings: Type.Array(FormBindingSchema, { minItems: 1, maxItems: 12 }),

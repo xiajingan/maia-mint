@@ -7,6 +7,22 @@ import {
 import { builtinIds } from "../domain/work-builtins.js";
 import { MudError } from "../domain/errors.js";
 
+export function orderedComponents<T extends { id: string }>(
+  template: { components: T[]; sidebarOrder?: string[] },
+  sidebar: boolean,
+): T[] {
+  const { components, sidebarOrder } = template;
+  if (!sidebar || sidebarOrder === undefined) return components;
+  const byId = new Map(components.map(c => [c.id, c]));
+  if (components.length !== sidebarOrder.length || new Set(sidebarOrder).size !== components.length)
+    throw new MudError("INCOMPATIBLE");
+  return sidebarOrder.map(id => {
+    const component = byId.get(id);
+    if (!component) throw new MudError("INCOMPATIBLE");
+    return component;
+  });
+}
+
 export const bindingTemplateId = "33";
 
 export function defaultBindingTemplate(): Template {
@@ -49,6 +65,7 @@ export function validateTemplate(
   const { components } = template;
   if (new Set(components.map((c) => c.id)).size !== components.length)
     throw new MudError("INCOMPATIBLE");
+  const sidebar = orderedComponents(template, true);
   if (template.purpose === "customer_followup") {
     if (binding) throw new MudError("FORBIDDEN");
     return validateForm(template, draft);
@@ -64,7 +81,8 @@ export function validateTemplate(
   const submit = components.at(-1);
   if (
     binding &&
-    (code?.id !== "code" ||
+    (sidebar[0] !== code || sidebar.at(-1) !== submit ||
+      code?.id !== "code" ||
       code.type !== "input" ||
       !code.required ||
       !code.reloginLabel ||
@@ -78,6 +96,7 @@ export function validateTemplate(
       throw new MudError("FORBIDDEN");
     if (
       !c.label.trim() ||
+      c.content !== undefined ||
       (c.placeholder !== undefined &&
         (c.type !== "input" || !c.placeholder.trim())) ||
       (c.reloginLabel !== undefined &&

@@ -15,6 +15,7 @@ export const ExecutionComponentSchema = Type.Object(
     ]),
     version: Type.Literal(1),
     label: name,
+    content: Type.Optional(Type.String({ minLength: 1, maxLength: 1000 })),
     required: Type.Optional(Type.Boolean()),
     placeholder: Type.Optional(name),
     action: Type.Optional(
@@ -44,7 +45,7 @@ export const FormBindingSchema = Type.Object(
       },
       strict,
     ),
-    inputs: Type.Object({ notes: source, needsFollowUp: source }, strict),
+    inputs: Type.Object({ notes: source, needsFollowUp: Type.Optional(source) }, strict),
   },
   strict,
 );
@@ -62,6 +63,7 @@ export const ExecutionTemplateDefinitionSchema = Type.Object(
       ),
     ),
     mainAction: Type.Union([Type.Object({ id, version }, strict), Type.Null()]),
+    sidebarOrder: Type.Optional(Type.Array(buttonId, { uniqueItems: true, maxItems: 12 })),
     components: Type.Array(ExecutionComponentSchema, { maxItems: 12 }),
   },
   strict,
