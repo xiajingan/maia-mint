@@ -1,3 +1,4 @@
+import { ProgressReason } from "./execution-progress.js";
 import { Redemption } from "./followup-contracts.js";
 import { latestTemplate, ExecutionEvent, CreateTaskSchema } from "./execution-management.js";
 import type { Tasks } from "./tasks.js";
@@ -46,6 +47,8 @@ export function registerTaskRoutes(
     createdAt: Type.String(),
     targetCount: Type.Integer({ minimum: 1, maximum: 32 }),
     completedCount: Type.Integer({ minimum: 0, maximum: 32 }),
+    failedCount: Type.Optional(Type.Integer({ minimum: 0, maximum: 32 })),
+    reviewCount: Type.Optional(Type.Integer({ minimum: 0, maximum: 32 })),
     status: Type.String({
       enum: ["queued", "running", "completed", "needs_attention", "partial_success", "failed", "cancelled"],
     }),
@@ -57,8 +60,9 @@ export function registerTaskRoutes(
         targetId: IdSchema,
         name: Type.String(),
         status: Type.String({
-          enum: ["queued", "completed", "failed", "cancelled", "expired"],
+          enum: ["queued", "running", "review", "completed", "failed", "cancelled", "expired"],
         }),
+        reason: Type.Optional(ProgressReason),
         sendStatus: Type.Optional(Type.String({ enum: ["sent", "not_sent", "unknown"] })),
         followup: Type.Optional(
           Type.Object({

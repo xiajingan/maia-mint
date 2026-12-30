@@ -44,7 +44,7 @@ try {
   database = openDatabase("mysql://root@127.0.0.1:" + port + "/" + stemDb);
   await migrateDatabase(database);
   pool = createPool({ ...config, database: mintDb });
-  for (const migration of ["0046_mint_tasks", "0047_mint_followups"]) {
+  for (const migration of ["0046_mint_tasks", "0047_mint_followups", "0050_mint_execution_progress"]) {
     const sql = await readFile(
       new URL("../../maia-mud/drizzle/" + migration + ".sql", import.meta.url),
       "utf8",
@@ -348,8 +348,9 @@ try {
   await queue.deliver((id) => failed.push(id));
   assert.deepEqual(failed, []);
   const [events] = await database.pool.query("SELECT fact,delivered_at FROM execution_events");
-  assert.equal(events.length, 4);
-  assert(events.every((e) => e.fact === "followup" && e.delivered_at !== null));
+  assert.equal(events.filter(e => e.fact === "followup").length, 4);
+  assert.equal(events.filter(e => e.fact === "progress").length, 10);
+  assert(events.every(e => e.delivered_at !== null));
   assert.equal((await request("GET", "/" + nextTask.taskId)).status, "completed");
   // 在停止事件先到达 Stem、业务提交事实后恢复的场景中，不得释放下一待办占用。
   const partial = await publish(["41", "42"]);
@@ -498,6 +499,46 @@ try {
   assert.equal(outcome.items[0].followup.notes, notes);
   assert.equal(outcome.items[0].followup.needsFollowUp, false);
   assert.equal(await current(), undefined);
+  // A failure before the first step is definitive. B must be claimable even
+  // before Mint consumes A's outbox, and only the actual H5 receipt completes B.
+  const pair = await publish(["31","32"], {templateId:"34",followupMode:"automatic"});
+  const pairDetail = () => request("GET","/"+pair.taskId);
+  const startNext = async () => {
+    const { lease } = await device.claim(header);
+    assert.equal(lease.taskId,pair.taskId);
+    const {taskId,todoId,executionId,attemptId,dispatchSeq,leaseToken} = lease;
+    const id = {taskId,todoId,executionId,attemptId,dispatchSeq,leaseToken};
+    assert.equal((await device.start(header,id)).accepted,true);
+    return id;
+  };
+  const firstAttempt = await startNext();
+  await queue.deliver((id) => failed.push(id));
+  assert.equal((await pairDetail()).items[0].status,"running");
+  const failure = {...firstAttempt, outcome:"failed", steps:[]};
+  await device.result(header, failure);
+  const nextAttempt = await startNext();
+  assert.notEqual(firstAttempt.executionId,nextAttempt.executionId);
+  const nextForm = await current();
+  assert.equal(nextForm.recipientRef,"ref32");
+  await queue.deliver((id) => failed.push(id));
+  assert.deepEqual(failed, []);
+  const running = await pairDetail();
+  assert.equal(running.status,"running");
+  assert.equal(running.failedCount,1);
+  assert.equal(running.reviewCount,0);
+  assert.deepEqual(running.items.map(x => x.status),["failed","running"]);
+  assert.equal(running.items[0].reason,"before_steps");
+  await invoke(workbench,input(nextForm,"submit",0,notes));
+  await device.result(header, {...nextAttempt, outcome:"succeeded"});
+  await queue.deliver((id) => failed.push(id));
+  assert.deepEqual(failed, []);
+  const partialSuccess = await pairDetail();
+  assert.equal(partialSuccess.status,"partial_success");
+  assert.equal(partialSuccess.completedCount,1);
+  assert.equal(partialSuccess.failedCount,1);
+  assert.deepEqual(partialSuccess.items.map(x => x.status),["failed","completed"]);
+  assert.equal((await mint.inject({ method:"GET", url:taskPath+"/"+pair.taskId+"/cancellation" })).statusCode,409);
+  assert.equal((await device.claim(header)).lease,null);
   for (const [release, expected] of [[3, "提交并完成"], [4, "下周跟进"]]) {
     currentRelease = release;
     const task = await publish(["31"]);
@@ -514,7 +555,7 @@ try {
   }
   assert.deepEqual(failed, []);
   console.log(
-    "Mint / Stem 单按钮名称、固定文案、侧栏布局与终端投影、 签名自动跟进、人工互斥、换版、双向 HTTP、授权、双端保存与提交、撤权、停止释放、核对封闭、回执丢失、到期和事件确认通过",
+    "Mint / Stem 首项零步骤失败、队列释放、下一项提交与部分完成，单按钮名称、固定文案、侧栏布局与终端投影、 签名自动跟进、人工互斥、换版、双向 HTTP、授权、双端保存与提交、撤权、停止释放、核对封闭、回执丢失、到期和事件确认通过",
   );
 } finally {
   await Promise.allSettled([mint.close(), stem?.close()]);

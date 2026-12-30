@@ -24,9 +24,19 @@
 - Stem 按目标行分配执行项，人工与设备互斥。H5 经同源账号会话适配器调用 Stem 当前项、步骤与确认。填入成功即完成，页面展示下一位，等待点击。设备回报发送结果可晚于完成，两者分别计版本。人工发送状态未知，任务不跟踪送达。
 - Mint 收到经过服务认证的 /internal/mint/v1/execution-events 后校验任务、账号待办、目标行和执行项。按事实版本幂等更新。/api/mint/v1/execution-tasks 及其详情按发起人与空间隔离，汇总目标行，不累计尝试次数。
 
+## 执行进度
+
+[进度投影](../../src/execution-progress.ts)接收 Stem 的 progress 事件。每个目标行在 mint_execution_progress 最多保留一条当前进度，记录空间、待办、执行项、尝试、修订号、状态和受控原因，详见[迁移 0050](../../../maia-mud/drizzle/0050_mint_execution_progress.sql)。事件先通过服务认证，再核对空间、任务、待办、目标行和执行项。高修订覆盖低修订，旧事件直接确认，同修订的尝试、状态或原因冲突时返回冲突。业务提交、单聊交接与发送状态各有自己的确认依据。
+
+- 收到 running 时显示执行中，人工保存后 queued 仍保留已加密的草稿。review 表示需要核对，显示 needs_attention，不重放操作。
+- 明确失败的目标不再接收填写。跟进事务先锁定待办策略，再锁定目标行。提交和失败两条路径都核对已提交数加失败数，等于目标数时关闭。取消和到期不改写已提交或已确认失败的目标，停止之后的进度事件不恢复执行。
+- 摘要按目标行汇总 completedCount、failedCount 和 reviewCount。已有失败且还有后续项时为 running。全部结束后分 completed、partial_success 和 failed。原因仅在对应的进度明细返回，不包含原始日志或客户输入。单聊已确认的业务交接优先于进度，终端送出状态单独展示。
+
+[数据库测试](../../tests/followups-db.test.mjs)覆盖乱序、重启、租户隔离、同版本冲突、提交与失败交错、单聊双状态和停止保护。[双服务校验](../../scripts/test-followup-services.mjs)验证首项零步骤失败后，下一项可以先领取，进度补齐后正确显示部分完成。
+
 ## 创建与读取
 
-[路由](../../src/task-routes.ts)只注册 execution-tasks 系列业务接口。账号列表按每页 32 条返回，客户查询和提交都按[任务服务](../../src/tasks.ts)复核本人、终端、绑定版本和联系人。提交传 accountId、templateId、templateVersion、targetIds、text 与 requestId。未知字段、重复目标或旧 type 直接拒绝。
+[路由](../../src/task-routes.ts)只注册 execution-tasks 系列业务接口。账号列表按每页 32 条返回，客户查询和提交都按[任务服务](../../src/tasks.ts)复核本人、终端、绑定版本和联系人。提交传 accountId、templateId、targetIds 和 requestId。单聊传 text，跟进可选 followupMode 与 expiresAt。未知字段、重复目标或旧 type 直接拒绝。
 
 [当前执行适配器](../../src/account-routes.ts)使用账号会话与 Stem 交互。任务页展示投影，不再从 Mint 的 Redis 查询活跃待办。投影更新和派发重试见[执行管理](../../src/execution-management.ts)。同一请求重试不会重复建任务，用户更换目标或内容应使用新请求号。
 

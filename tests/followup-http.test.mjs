@@ -17,9 +17,11 @@ test("创建和取消只接收业务输入，预览与详情不泄露草稿或�
     templateName: "跟进",
     purpose: "customer_followup",
     createdAt: new Date().toISOString(),
-    targetCount: 1,
+    targetCount: 3,
     completedCount: 0,
-    status: "queued",
+    failedCount: 1,
+    reviewCount: 1,
+    status: "needs_attention",
   };
   const publish = vi.fn(async () => ({ taskId: "70", todoId: "71" }));
   const cancel = vi.fn(async () => ({ status: "cancelled" }));
@@ -30,7 +32,11 @@ test("创建和取消只接收业务输入，预览与详情不泄露草稿或�
       items: [
         {
           ...summary,
-          items: [{ targetId: "31", name: "客户", status: "queued", draft: "秘密", token: "凭据" }],
+          items: [
+            { targetId: "31", name: "客户", status: "running", draft: "秘密", token: "凭据" },
+            { targetId: "32", name: "客户B", status: "failed", reason: "before_submit" },
+            { targetId: "33", name: "客户C", status: "review", reason: "unconfirmed" },
+          ],
         },
       ],
     }),
@@ -79,7 +85,11 @@ test("创建和取消只接收业务输入，预览与详情不泄露草稿或�
     const detail = await app.inject(base + "/70");
     expect(detail.json()).toEqual({
       ...summary,
-      items: [{ targetId: "31", name: "客户", status: "queued" }],
+      items: [
+        { targetId: "31", name: "客户", status: "running" },
+        { targetId: "32", name: "客户B", status: "failed", reason: "before_submit" },
+        { targetId: "33", name: "客户C", status: "review", reason: "unconfirmed" },
+      ],
     });
     expect(detail.headers["cache-control"]).toContain("no-store");
     for (const value of [

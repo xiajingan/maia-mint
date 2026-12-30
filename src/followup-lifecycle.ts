@@ -109,8 +109,9 @@ export function createLifecycle({ db, stem }: ManagementDeps) {
   }
   async function cancel(todoId: bigint, input: Cancellation) {
     const row = await db.transaction((tx) => lockTask(tx, todoId, input));
+    if (!row.stopReason) throw new MudError("CONFLICT");
     if (row.stopPending) await deliver(row);
-    return { status: row.stopReason ?? "completed" };
+    return { status: row.stopReason };
   }
   async function expire() {
     const now = BigInt(Date.now());

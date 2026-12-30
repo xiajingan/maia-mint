@@ -18,6 +18,7 @@ import {
   type PageScope,
 } from "./followup-contracts.js";
 import { createLifecycle, lockTask, settlement, type Receipt, type Tx } from "./followup-lifecycle.js";
+import { failedTargets } from "./execution-progress.js";
 import { mapFollowup } from "./template-operations.js";
 
 type Account = Parameters<ManagementDeps["recipients"]>[0];
@@ -142,7 +143,7 @@ export function createFollowups(
     const { s, target, actor } = checked;
     const result = await db.transaction(async (tx) => {
       const row = await lockTask(tx, BigInt(s.todoId));
-      if (row.finished) return null;
+      if (row.finished || (await failedTargets(tx,row)).some(f => String(f.lineId) === target.targetLineId)) return null;
       const [entry] = await tx
         .select()
         .from(entries)
@@ -246,6 +247,7 @@ export function createFollowups(
       .from(entries)
       .where(eq(entries.lineId, lineId))
       .for("update");
+    const failed = await failedTargets(tx,policy);
     const now = BigInt(Date.now());
     const submit = auth.operation.id === "mint.followup.submit";
     let revision = old?.revision ?? 0;
@@ -254,6 +256,7 @@ export function createFollowups(
       fields &&
       !policy.finished &&
       !line.completed &&
+      !failed.some(f => f.lineId === lineId) &&
       old?.submitted == null &&
       revision === auth.recordRevision &&
       now < sessionExpiresAt &&
@@ -278,7 +281,7 @@ export function createFollowups(
         .set({
           revision: policy.revision + 1,
           submittedCount,
-          finished: submittedCount === policy.targetCount,
+          finished: submittedCount + failed.length === policy.targetCount,
         })
         .where(eq(policies.taskId, policy.taskId));
       receipt = submit ? "followup.submitted" : "followup.saved";

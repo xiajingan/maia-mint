@@ -1,5 +1,7 @@
 import { and, desc, eq, inArray, lt, isNull, or, gt } from "drizzle-orm";
 import { tasks, todos, lines, policies } from "./followup-tables.js";
+import { ExecutionEvent, progressRows, recordProgress, summarize } from "./execution-progress.js";
+export { ExecutionEvent } from "./execution-progress.js";
 import { lockTask } from "./followup-lifecycle.js";
 import { createFollowups } from "./followups.js";
 import { FollowupTemplate } from "./followup-contracts.js";
@@ -71,26 +73,6 @@ const Registered = Type.Object({
   todoId: id,
   items: Type.Array(Type.Object({ targetLineId: id, executionId: id })),
 });
-export const ExecutionEvent = Type.Object(
-  {
-    eventId: Type.String({ minLength: 1, maxLength: 64 }),
-    tenantId: id,
-    taskId: id,
-    todoId: id,
-    targetLineId: id,
-    executionId: id,
-    attemptId: Type.Optional(id),
-    fact: Type.Union([Type.Literal("handoff"), Type.Literal("send"), Type.Literal("followup")]),
-    version,
-    status: Type.Union(
-      ["completed", "sent", "not_sent", "unknown", "failed", "expired", "cancelled"].map((v) =>
-        Type.Literal(v),
-      ),
-    ),
-    occurredAt: Type.String({ format: "date-time" }),
-  },
-  { additionalProperties: false },
-);
 type Event = Static<typeof ExecutionEvent>;
 export type Registration = Static<typeof Snapshot>;
 export const CreateTaskSchema = Type.Object(
@@ -324,6 +306,9 @@ export function createManagement(d: ManagementDeps) {
   }
   async function receive(e: Event) {
     return db.transaction(async (tx) => {
+      // Same order as submit/stop: lock the Todo policy before the target.
+      const [manual] = await tx.select().from(policies)
+        .where(eq(policies.todoId,BigInt(e.todoId))).for("update");
       const [r] = await tx
         .select({ line: lines })
         .from(lines)
@@ -340,19 +325,25 @@ export function createManagement(d: ManagementDeps) {
         .for("update");
       if (!r || (r.line.executionId !== null && r.line.executionId !== BigInt(e.executionId)))
         throw new MudError("CONFLICT");
-      const [manual] = await tx
-        .select({ reason: policies.stopReason })
-        .from(policies)
-        .where(eq(policies.todoId, r.line.todoId));
+      if (manual && (manual.taskId !== BigInt(e.taskId) || manual.tenantId !== BigInt(e.tenantId)))
+        throw new MudError("CONFLICT");
+      if (e.fact === "progress") {
+        if (r.line.executionId === null) throw new MudError("CONFLICT");
+        if (!r.line.completed && !manual?.stopReason) {
+          const policy = manual ? await lockTask(tx,manual.todoId) : undefined;
+          if (!policy?.stopReason) await recordProgress(tx,e,policy);
+        }
+        return {eventId:e.eventId};
+      }
       if (manual) {
         // 业务完成和停止只认本地事务。Stem 的通知用于核对，不能覆盖已提交记录。
         if (e.fact !== "followup" || !["completed", "cancelled", "expired"].includes(e.status))
           throw new MudError("CONFLICT");
         // 注册回包丢失时，本地可能还没有 executionId。只确认已经停止的原明细，不补写关联。
-        if (r.line.executionId === null && (!manual.reason || e.status === "completed"))
+        if (r.line.executionId === null && (!manual.stopReason || e.status === "completed"))
           throw new MudError("CONFLICT");
         // 完成回执可能比停止事实晚到 Stem。确认已过时的停止通知，不逆转正式记录。
-        if ((e.status === "completed" && !r.line.completed) || (!r.line.completed && !manual.reason))
+        if ((e.status === "completed" && !r.line.completed) || (!r.line.completed && !manual.stopReason))
           throw new MudError("CONFLICT");
         return { eventId: e.eventId };
       }
@@ -384,8 +375,12 @@ export function createManagement(d: ManagementDeps) {
     const manualStatus = await followups.statuses(page.map((x) => x.todo.todoId));
     const facts = page.length
       ? await db
-          .select()
+          .select({line:lines, progress:progressRows})
           .from(lines)
+          .leftJoin(progressRows,and(
+            eq(progressRows.tenantId,BigInt(actor.tenantId)),eq(progressRows.todoId,lines.todoId),
+            eq(progressRows.lineId,lines.lineId),eq(progressRows.executionId,lines.executionId),
+          ))
           .where(
             inArray(
               lines.todoId,
@@ -401,18 +396,20 @@ export function createManagement(d: ManagementDeps) {
         if (manual !== !!state) throw new MudError("UNAVAILABLE");
         const records = manual && taskId ? await followups.results(actor, s) : undefined;
         const results = s.targets.map(({ name, targetId, targetLineId }) => {
-          const l = facts.find((f) => String(f.lineId) === targetLineId);
-          if (!l) throw new MudError("UNAVAILABLE");
-          if (!state) return { name, targetId, status: handoffStatus(l), sendStatus: l.sendStatus };
+          const fact = facts.find(f => String(f.line.lineId) === targetLineId && f.line.todoId === todo.todoId);
+          if (!fact) throw new MudError("UNAVAILABLE");
+          const {line,progress} = fact;
           const followup = records?.get(targetLineId);
+          const status = line.completed || followup ? "completed"
+            : handoffStatus(line) === "failed" || progress?.status === "failed" ? "failed"
+            : state?.stopReason ?? progress?.status ?? "queued";
           return {
-            name,
-            targetId,
-            status: l.completed || followup ? "completed" : (state.stopReason ?? "queued"),
+            name, targetId, status,
+            ...(progress?.reason && progress.status === status && { reason:progress.reason }),
+            ...(!state && {sendStatus:line.sendStatus}),
             ...(followup && { followup }),
           };
         });
-        const completedCount = results.filter((x) => x.status === "completed").length;
         return {
           taskId: s.taskId,
           accountId: s.accountId,
@@ -427,20 +424,7 @@ export function createManagement(d: ManagementDeps) {
             ...(state.stopReason && { stopReason: state.stopReason, stoppedAt: Number(state.stoppedAt) }),
           }),
           targetCount: results.length,
-          completedCount,
-          status: state?.stopReason
-            ? completedCount
-              ? "partial_success"
-              : state.stopReason === "expired"
-                ? "failed"
-                : "cancelled"
-            : completedCount === results.length
-              ? "completed"
-              : results.some((x) => x.status === "failed")
-                ? "needs_attention"
-                : completedCount
-                  ? "running"
-                  : "queued",
+          ...summarize(results,state?.stopReason),
           ...(taskId && { items: results }),
         };
       }),

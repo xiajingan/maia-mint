@@ -66,9 +66,9 @@ function fixture(pool) {
   const stem = {
     executions: vi.fn(async (op, b) => {
       if (op === "register") {
-        expect(b.template.actionId).toBeUndefined();
+        if (b.template.purpose) expect(b.template.actionId).toBeUndefined();
         const items = b.targets.map((t) => {
-          expect(t.text).toBeUndefined();
+          if (b.template.purpose) expect(t.text).toBeUndefined();
           const executionId = String(BigInt(t.targetLineId) + 100000n);
           targets.set(executionId, { targetLineId: t.targetLineId, taskId: b.taskId, todoId: b.todoId });
           return { targetLineId: t.targetLineId, executionId };
@@ -122,7 +122,14 @@ function fixture(pool) {
       records,
       next,
       stem,
-      assets: { resolveManual:resolve,resolveManualStarted:resolve },
+      assets: {
+        resolveManual:resolve,resolveManualStarted:resolve,
+        resolve:async () => ({
+          definition:{ name:"单聊", environment:"wecom", mainAction:{id:"26",version:1},
+            components:["contact","text"].map(type => ({ id:type, label:type, type, version:1 })) },
+          templateVersion:1, manifestDigest, actionId:"26", actionVersion:1,
+        }),
+      },
       recipients: async (_, ids) =>
         ids.map((targetId) => ({ targetId, name: "客户" + targetId, recipientRef: "ref" + targetId })),
     });
@@ -133,7 +140,7 @@ function fixture(pool) {
     return m;
   }
   const ids = (todoId) => Array.from(targets.keys()).filter((id) => targets.get(id).todoId === todoId);
-  return { start, opts, ids, stopped, settled, grants };
+  return { start, opts, ids, stopped, settled, grants, targets };
 }
 
 // MINT_TIDB_PORT 指向独立的本机 TiDB。只创建并清理本测试的随机库。
@@ -146,16 +153,68 @@ test.runIf(port > 0)(
     await admin.query("CREATE DATABASE ??", [database]);
     const pool = createPool({ ...cfg, database });
     try {
-      for (const migration of ["0046_mint_tasks", "0047_mint_followups"]) {
+      for (const migration of ["0046_mint_tasks", "0047_mint_followups", "0050_mint_execution_progress"]) {
         const sql = await readFile(
           new URL("../../../maia-mud/drizzle/" + migration + ".sql", import.meta.url),
           "utf8",
         );
         for (const statement of sql.split("--> statement-breakpoint")) await pool.query(statement);
       }
-      const { start, opts, ids, stopped, settled, grants } = fixture(pool);
+      const { start, opts, ids, stopped, settled, grants, targets } = fixture(pool);
       const m = start(),
         f = m.followups;
+      const queue = await m.publish(actor, task(), account);
+      const [firstId, middleId, lastId] = ids(queue.todoId);
+      const event = (executionId, version, status, reason) => ({
+        ...targets.get(executionId), executionId, version, status, ...(reason && { reason }),
+        eventId: randomUUID(), tenantId:"10", attemptId:"201", fact:"progress", occurredAt:new Date().toISOString(),
+      });
+      const detailFor = async () => (await start().list(actor, undefined, queue.taskId)).items[0];
+      const fail = event(firstId, 3, "failed", "before_steps");
+      for (const key of ["tenantId","taskId","todoId","targetLineId","executionId"])
+        await expect(m.receive({ ...fail, [key]:"999" })).rejects.toMatchObject({ code:"CONFLICT" });
+      await m.receive(event(firstId, 2, "running"));
+      expect(await detailFor()).toMatchObject({status:"running",failedCount:0,reviewCount:0});
+      await m.receive(fail);
+      await m.receive(fail);
+      await m.receive(event(firstId, 2, "running"));
+      await m.receive(event(firstId, 4, "queued"));
+      await expect(m.receive({...fail,reason:"rejected"})).rejects.toMatchObject({ code:"CONFLICT" });
+      expect(await detailFor()).toMatchObject({status:"running",failedCount:1,reviewCount:0,
+        items:[{status:"failed",reason:"before_steps"},{status:"queued"},{status:"queued"}]});
+      await m.receive(event(middleId, 3, "review", "unconfirmed"));
+      expect(await detailFor()).toMatchObject({status:"needs_attention",failedCount:1,reviewCount:1});
+      await m.receive(event(middleId, 4, "failed", "rejected"));
+      const preview = await f.preview(actor,queue.taskId);
+      await f.invoke(page,input(lastId,"submit",0,"第三项完成"),session());
+      await m.receive(event(lastId, 4, "failed", "before_submit"));
+      expect(await detailFor()).toMatchObject({status:"partial_success",failedCount:2,completedCount:1,reviewCount:0});
+      await expect(f.cancel(actor,queue.taskId,preview)).rejects.toMatchObject({code:"CONFLICT"});
+      const closed = await m.publish(actor, { ...task(), targetIds:["31"] }, account);
+      const closedId = ids(closed.todoId)[0];
+      await m.receive(event(closedId,2,"failed","preparation_failed"));
+      expect((await start().list(actor,undefined,closed.taskId)).items[0]).toMatchObject({
+        status:"failed",completedCount:0,failedCount:1,
+      });
+      await expect(f.preview(actor,closed.taskId)).rejects.toMatchObject({ code:"CONFLICT" });
+      const chat = await m.publish(actor,{ ...task(),templateId:"25", targetIds:["31","32"], text:"一条消息" },account);
+      const [x,y] = ids(chat.todoId);
+      const chatDetail = async () => (await start().list(actor,undefined,chat.taskId)).items[0];
+      await m.receive({...event(x,1,"failed"),fact:"handoff"});
+      await m.receive(event(x,2,"running"));
+      await m.receive({...event(y,2,"sent"),fact:"send"});
+      await m.receive(event(y,3,"review","unconfirmed"));
+      expect(await chatDetail()).toMatchObject({
+        status:"needs_attention", failedCount:1, reviewCount:1, completedCount:0,
+        items:[{status:"failed",sendStatus:"unknown"},{status:"review",reason:"unconfirmed",sendStatus:"sent"}]
+      });
+      await m.receive({...event(y,1,"completed"),fact:"handoff"});
+      await m.receive(event(y,4,"failed","before_submit"));
+      expect(await chatDetail()).toMatchObject({
+        status:"partial_success",failedCount:1,completedCount:1,reviewCount:0,
+        items:[{status:"failed"},{status:"completed",sendStatus:"sent"}],
+      });
+      const previouslySubmitted = [...settled.values()].filter(s => s === "followup.submitted").length;
       const req = task();
       const t = await m.publish(actor, req, account);
       expect(await m.publish(actor, req, account)).toEqual(t);
@@ -199,7 +258,7 @@ test.runIf(port > 0)(
         recordRevision: 3,
         receipt: "followup.submitted",
       });
-      expect([...settled.values()].filter((s) => s === "followup.submitted")).toHaveLength(1);
+      expect([...settled.values()].filter((s) => s === "followup.submitted")).toHaveLength(previouslySubmitted + 1);
       const submitted = [...grants.values()].find((g) => g.requestId === submit.requestId);
       expect((await f.reconcile(submitted)).receipt).toBe("followup.submitted");
       const initial = await f.preview(actor, t.taskId);
@@ -234,6 +293,7 @@ test.runIf(port > 0)(
       await expect(f.invoke(page, input(c, "submit", 0, "迟到"), session())).rejects.toMatchObject({
         code: "CONFLICT",
       });
+      await m.receive(event(b, 3, "failed", "before_submit"));
       const detail = (await m.list(actor, undefined, t.taskId)).items[0];
       expect(detail).toMatchObject({
         completedCount: 1,
