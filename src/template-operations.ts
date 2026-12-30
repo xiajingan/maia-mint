@@ -131,9 +131,11 @@ export function followupTemplate(): Definition {
     name: "客户跟进记录",
     environment: "wecom",
     mainAction: { id: "35", version: 1 },
+    workbenchOrder: ["contact"],
     purpose: "customer_followup",
     mode: "automatic",
     components: [
+      { id: "contact", type: "contact", version: 1, label: "打开会话" },
       {
         id: "notes",
         type: "input",

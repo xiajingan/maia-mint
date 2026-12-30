@@ -1,3 +1,4 @@
+import { terminalAccounts, terminals } from "../infrastructure/database/schema.js";
 import { and, desc, eq, inArray, lt, isNull, or, gt } from "drizzle-orm";
 import { tasks, todos, lines, policies } from "./followup-tables.js";
 import { ExecutionEvent, progressRows, recordProgress, summarize } from "./execution-progress.js";
@@ -27,12 +28,13 @@ export const Template = Type.Object({
   actionId: id,
   actionVersion: version,
   manifestDigest: Type.String({ minLength: 32, maxLength: 128 }),
+  workbenchOrder: ExecutionTemplateDefinitionSchema.properties.workbenchOrder,
   sidebarOrder: ExecutionTemplateDefinitionSchema.properties.sidebarOrder,
   components: Type.Array(ExecutionComponentSchema, { minItems: 2, maxItems: 12 }),
 });
 const common = {
   tenantId: id,
-  terminalId: id,
+  terminalId: Type.Union([id, Type.Null()]),
   instanceId: id,
   channelAppId: id,
   accountId: id,
@@ -79,7 +81,6 @@ export const CreateTaskSchema = Type.Object(
   {
     accountId: id,
     templateId: id,
-    followupMode: Type.Optional(Type.Union([Type.Literal("manual"), Type.Literal("automatic")])),
     targetIds: Type.Array(id, { minItems: 1, maxItems: 32, uniqueItems: true }),
     text: Type.Optional(Type.String({ minLength: 1, maxLength: 1000 })),
     expiresAt: Type.Optional(Type.Integer({ minimum: 1, maximum: 8640000000000000 })),
@@ -115,12 +116,23 @@ export function project(
   return e.version > row.sendVersion ? { ...row, sendVersion: e.version, sendStatus: e.status } : row;
 }
 export function handoffStatus(row: { completed: boolean; handoffVersion: number }) {
-  return row.completed ? "completed" : row.handoffVersion > 0 ? "failed" : "queued";
+  return row.completed ? "completed" : row.handoffVersion > 0 ? "failed" : "not_started";
 }
 const owned = ({ tenantId, userId }: Subject) =>
   and(eq(tasks.tenantId, BigInt(tenantId)), eq(tasks.ownerId, BigInt(userId)));
 const purpose = (todoId: bigint) => "mint:todo:" + todoId;
+export async function taskAccountLabels(db: ManagementDeps["db"], actor: Subject, accountIds: bigint[]) {
+    return db.select({
+      accountId: terminalAccounts.accountId, name: terminals.displayName, hostname: terminals.hostname,
+      terminalId: terminals.id,
+    }).from(terminalAccounts).leftJoin(terminals, and(eq(terminalAccounts.terminalId, terminals.id),
+      eq(terminals.tenantId, terminalAccounts.tenantId), eq(terminals.ownerUserId, terminalAccounts.ownerUserId)))
+      .where(and(eq(terminalAccounts.tenantId, BigInt(actor.tenantId)),
+        eq(terminalAccounts.ownerUserId, BigInt(actor.userId)),
+        inArray(terminalAccounts.accountId, accountIds)));
+}
 export interface ManagementDeps {
+  accountLabels?: (actor: Subject, ids: bigint[]) => ReturnType<typeof taskAccountLabels>;
   db: Pick<ReturnType<typeof drizzle>, "select" | "transaction">;
   records: InstallRecords;
   next: () => Promise<string>;
@@ -143,6 +155,7 @@ export async function latestTemplate(
   validateTemplate(definition, false);
   const { name, components, purpose, bindings, completion } = definition;
   const base = { templateId, templateVersion, manifestDigest, name, components,
+    ...(definition.workbenchOrder && { workbenchOrder: definition.workbenchOrder }),
     ...(definition.sidebarOrder && { sidebarOrder: definition.sidebarOrder }) };
   if (mode) {
     if (purpose !== "customer_followup" || !bindings || !completion) throw new MudError("INCOMPATIBLE");
@@ -192,13 +205,14 @@ export function createManagement(d: ManagementDeps) {
   ) {
     const { templateId, accountId, text, targetIds, requestId } = input;
     const followup = text === undefined;
-    const mode = followup ? (input.followupMode ?? "manual") : undefined;
-    if (!followup && (input.followupMode || input.expiresAt !== undefined))
+    const manual = followup && (!scope.terminalId ||
+      (await assets.resolveManual(actor, { id: templateId }))?.definition.mode === "manual");
+    const mode = followup ? (manual ? "manual" : "automatic") : undefined;
+    if (!followup && input.expiresAt !== undefined)
       throw new MudError("INVALID_INPUT");
     if (
       (text !== undefined && !text.trim()) ||
       accountId !== scope.accountId ||
-      !scope.terminalId ||
       scope.ownerUserId !== actor.userId ||
       scope.tenantId !== actor.tenantId
     )
@@ -372,6 +386,8 @@ export function createManagement(d: ManagementDeps) {
       .orderBy(desc(tasks.taskId))
       .limit(21);
     const page = rows.slice(0, 20);
+    const names = page.length && d.accountLabels
+      ? await d.accountLabels(actor, page.map(p => p.todo.accountId)) : [];
     const manualStatus = await followups.statuses(page.map((x) => x.todo.todoId));
     const facts = page.length
       ? await db
@@ -402,7 +418,7 @@ export function createManagement(d: ManagementDeps) {
           const followup = records?.get(targetLineId);
           const status = line.completed || followup ? "completed"
             : handoffStatus(line) === "failed" || progress?.status === "failed" ? "failed"
-            : state?.stopReason ?? progress?.status ?? "queued";
+            : state?.stopReason ?? (progress?.status === "queued" ? undefined : progress?.status) ?? "not_started";
           return {
             name, targetId, status,
             ...(progress?.reason && progress.status === status && { reason:progress.reason }),
@@ -410,9 +426,16 @@ export function createManagement(d: ManagementDeps) {
             ...(followup && { followup }),
           };
         });
+        const label = names.find(n => String(n.accountId) === s.accountId);
+        const offline = taskId && label?.terminalId && String(label.terminalId) === s.terminalId &&
+          results.some(item => item.status === "not_started") &&
+          await d.stem.binding.context({tenantId: actor.tenantId, terminalId: s.terminalId})
+            .then(result => result.connection === "offline", () => false);
         return {
           taskId: s.taskId,
           accountId: s.accountId,
+          ...(label && {accountLabel: label.name ?? label.hostname ?? "未关联终端"}),
+          ...(offline && {terminalOffline:true}),
           templateId: s.template.templateId,
           ...("purpose" in s.template && { followupMode: s.template.mode }),
           templateName: s.template.name,

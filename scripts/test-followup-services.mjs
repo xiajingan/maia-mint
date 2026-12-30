@@ -73,7 +73,7 @@ try {
     mud: gateway,
     inboundKey,
     outboundKey,
-    minimumCeltVersion: "0.3.85",
+    minimumCeltVersion: "0.3.87",
     nextTaskId: next,
   });
   const listen = { host: "127.0.0.1", port: 0 };
@@ -89,34 +89,34 @@ try {
     ownerUserId: "11",
     contactId: "18",
     instanceId: "12",
-    terminalId: "13",
+    terminalId: null,
     accountId: "14",
     bindingVersion: 1,
   };
   let allowed = true;
+  let memberOwner = actor.userId;
   let currentRelease = 1;
   let incompatible = false;
   function publishedForm(templateVersion) {
     if (incompatible) throw new MudError("INCOMPATIBLE");
     const definition = followupTemplate();
     if (templateVersion >= 2) {
-      definition.components[0].id = "summary";
+      definition.components.find((component) => component.type === "input").id = "summary";
       for (const b of definition.bindings) b.inputs.notes = "summary.value";
     }
     if (templateVersion === 3 || templateVersion === 4) {
       definition.mainAction = null;
       definition.mode = "manual";
       const submit = definition.components.at(-1);
-      definition.components = [submit];
+      definition.components = [definition.components.find((component) => component.type === "contact"), submit];
       definition.bindings = [definition.bindings.at(-1)];
       definition.bindings[0].inputs = { notes: "submit.label" };
       if (templateVersion === 4) {
         definition.components.push(
-          { id:"who", type:"contact", version:1, label:"客户" },
           { id:"phrase", type:"text", version:1, label:"短语", content:"下周跟进" },
         );
         definition.bindings[0].inputs.notes = "phrase.content";
-        definition.sidebarOrder = ["phrase","who","submit"];
+        definition.sidebarOrder = ["phrase","contact","submit"];
       }
     }
     return { definition, templateVersion, manifestDigest: String(templateVersion).repeat(64) };
@@ -148,15 +148,21 @@ try {
   let customerAllowed = true;
   let suppressReceipt = false;
   let loseRegistrationReply = false;
+  const redemptions = [];
   const management = createManagement({
     db: drizzle(pool),
     records,
     next,
+    accountLabels: async (_, ids) => ids.map((accountId) => ({
+      accountId, terminalId: account.terminalId ? BigInt(account.terminalId) : null,
+      name: account.terminalId ? "测试终端" : null, hostname: null,
+    })),
     stem: {
       ...transport,
       executions: async (operation, body) => {
         if (suppressReceipt && operation === "settle") throw new Error("模拟 Mint 写入后通知丢失");
         const response = await transport.executions(operation, body);
+        if (operation === "redeem") redemptions.push({ executionId: response.executionId, executor: response.executor });
         if (loseRegistrationReply && operation === "register") throw new Error("模拟注册响应丢失");
         return response;
       },
@@ -171,9 +177,13 @@ try {
         return delivery;
       },
       resolveManualStarted: async (_, pin) =>
-        pin.id === "35" && pin.version <= currentRelease ? publishedForm(pin.version) : undefined,
+        pin.id === "34" && pin.version === delivery.templateVersion
+          ? delivery
+          : pin.id === "35" && pin.version <= currentRelease ? publishedForm(pin.version) : undefined,
       resolveManual: async (_, pin) =>
-        pin.id === "35" && pin.version === undefined ? publishedForm(currentRelease) : undefined,
+        pin.id === "34" && pin.version === undefined
+          ? delivery
+          : pin.id === "35" && pin.version === undefined ? publishedForm(currentRelease) : undefined,
     },
     recipients: async (_, ids) => {
       customerChecks++;
@@ -186,11 +196,18 @@ try {
     channelAppId: "15",
     activeMember: async () => allowed,
     accountNameTargets: async () => [account],
+    listAccounts: async () => [{
+      accountId: account.accountId,
+      terminal: account.terminalId ? { name: "测试终端" } : null,
+    }],
     store: {
       transaction: (fn) =>
         fn({
           lockTerminal: async () => ({ ownerUserId: "11", accessState: "registered" }),
           accountForTerminal: async () => account,
+          accountForMember: async (instanceId, contactId) =>
+            instanceId === account.instanceId && contactId === account.contactId
+              ? { ...account, ownerUserId: memberOwner } : undefined,
         }),
     },
   });
@@ -219,15 +236,18 @@ try {
     });
   const base = { tenantId: "10", instanceId: "12", accountId: "14", bindingVersion: 1 };
   const workbench = { ...base, pageId: "c".repeat(64), ownerUserId: "11", host: "workbench" };
-  const sidebar = { ...workbench, pageId: "d".repeat(64), host: "sidebar", recipientRef: "ref31" };
-  const current = async (page = workbench) =>
-    (
-      await currentExecution(
-        transport.executions,
-        { ...base, terminalId: "13", pageId: page.pageId },
-        page.recipientRef,
-      )
-    )?.form;
+  const forCustomer = (id) => ({
+    ...workbench, pageId: createHash("sha256").update("sidebar:" + id).digest("hex"),
+    host: "sidebar", recipientRef: "ref" + id,
+  });
+  const sidebar = forCustomer("31");
+  const view = (page = workbench) =>
+    currentExecution(
+      transport.executions,
+      { ...base, ...(account.terminalId && { terminalId: account.terminalId }), pageId: page.pageId },
+      page.recipientRef,
+    );
+  const current = async (page) => (await view(page))?.form;
   const input = (t, buttonId, recordRevision, notes) => ({
     executionId: t.executionId,
     viewRevision: t.viewRevision,
@@ -240,9 +260,28 @@ try {
     },
   });
   const invoke = (scope, body) => management.followups.invoke(scope, body, Date.now() + 60000);
+  assert.deepEqual((await request("GET", "/options")).accounts, [
+    { accountId: "14", label: "未关联终端", hasTerminal: false },
+  ]);
+  const postForm = (extra = {}) => mint.inject({
+    method: "POST",
+    url: taskPath,
+    payload: { accountId: "14", templateId: "34", targetIds: ["31"], requestId: randomUUID(), ...extra },
+  });
+  assert.equal((await postForm({ followupMode: "automatic" })).statusCode, 400);
+  memberOwner = "22";
+  assert.equal((await postForm()).statusCode, 404);
+  memberOwner = actor.userId;
   const first = await publish(["31", "32", "33"]);
   const nextTask = await publish(["34"]);
-  const a = await current();
+  const initial = await request("GET", "/" + first.taskId);
+  assert.equal(initial.followupMode, "manual");
+  assert.equal(initial.accountLabel, "未关联终端");
+  assert.equal(initial.status, "not_started");
+  assert.deepEqual(initial.items.map((item) => item.status), ["not_started", "not_started", "not_started"]);
+  const contact = await current();
+  assert.deepEqual(contact.template.workbenchOrder, ["contact"]);
+  const a = await current(sidebar);
   assert.equal(a.taskId, first.taskId);
   assert.equal(a.recipientRef, "ref31");
   assert.equal(a.enabled, true);
@@ -250,37 +289,41 @@ try {
   assert.equal((await current(wrong)).enabled, false);
   await assert.rejects(invoke(wrong, input(a, "save", 0, "越权")), { code: "FORBIDDEN" });
   const save = input(a, "save", 0, "初次保存");
+  await assert.rejects(invoke(workbench, save), { code: "FORBIDDEN" });
   const beforeWrite = customerChecks;
-  assert.deepEqual(await invoke(workbench, save), { receipt: "followup.saved", recordRevision: 1 });
+  assert.deepEqual(await invoke(sidebar, save), { receipt: "followup.saved", recordRevision: 1 });
+  assert.deepEqual(redemptions.at(-1), { executionId: a.executionId, executor: "manual" });
   assert.equal(customerChecks - beforeWrite, 1, "每次写入在兑换前只进行一次实时客户核验");
-  assert.equal((await invoke(workbench, save)).recordRevision, 1);
+  assert.equal((await invoke(sidebar, save)).recordRevision, 1);
   currentRelease = 2; // A already saved a draft. B has not started.
   const beforeRead = customerChecks;
   const again = await current(sidebar);
   assert.equal(again.executionId, a.executionId);
   assert.equal(again.template.templateVersion, 1);
   assert.equal((await management.followups.read(sidebar, a.executionId, again)).notes, "初次保存");
-  assert.equal(customerChecks - beforeRead, 1, "同一轮询只遍历一次企微客户");
+  assert.equal(customerChecks - beforeRead, 0, "读取冻结目标的草稿不重复访问企微客户目录");
   await assert.rejects(management.followups.read(sidebar, a.executionId, { ...again, targetLineId: "99" }), {
     code: "FORBIDDEN",
   });
   await assert.rejects(invoke(sidebar, input(a, "submit", 1, "过时页面")), { code: "CONFLICT" });
   assert.equal((await invoke(sidebar, input(again, "save", 1, "修改"))).recordRevision, 2);
-  assert.equal((await management.followups.read(workbench, a.executionId)).notes, "修改");
-  const final = input(await current(), "submit", 2, "  最终内容 ");
-  assert.equal((await invoke(workbench, final)).receipt, "followup.submitted");
-  assert.equal((await invoke(workbench, final)).recordRevision, 3);
+  assert.equal((await management.followups.read(sidebar, a.executionId)).notes, "修改");
+  const final = input(await current(sidebar), "submit", 2, "  最终内容 ");
+  await assert.rejects(invoke(workbench, final), { code: "FORBIDDEN" });
+  assert.equal((await invoke(sidebar, final)).receipt, "followup.submitted");
+  assert.equal((await invoke(sidebar, final)).recordRevision, 3);
   incompatible = true;
   await assert.rejects(current(), { code: "INCOMPATIBLE" });
   incompatible = false;
-  const b = await current();
+  const bPage = forCustomer("32");
+  const b = await current(bPage);
   assert.equal(b.recipientRef, "ref32");
   assert.equal(b.template.templateVersion, 2);
   assert.equal(b.template.bindings[0].inputs.notes, "summary.value");
   const preview = () => request("GET", "/" + first.taskId + "/cancellation");
   const stale = await preview();
   assert.equal(stale.draftCount, 0);
-  await invoke(workbench, input(b, "save", 0, "待清理"));
+  await invoke(bPage, input(b, "save", 0, "待清理"));
   const cancelPath = "/" + first.taskId + "/cancel";
   assert.equal(
     (await mint.inject({ method: "POST", url: taskPath + cancelPath, payload: stale })).statusCode,
@@ -290,13 +333,14 @@ try {
   assert.equal(valid.draftCount, 1);
   allowed = false;
   await assert.rejects(current(), { code: "FORBIDDEN" });
-  await assert.rejects(management.followups.read(workbench, b.executionId), { code: "NOT_FOUND" });
+  await assert.rejects(management.followups.read(bPage, b.executionId), { code: "NOT_FOUND" });
   allowed = true;
   assert.equal((await request("POST", cancelPath, valid)).status, "cancelled");
-  const d = await current();
+  const dPage = forCustomer("34");
+  const d = await current(dPage);
   assert.equal(d.taskId, nextTask.taskId);
   assert.equal(d.enabled, true);
-  await assert.rejects(invoke(workbench, input(b, "submit", 1, "迟到")), { code: "CONFLICT" });
+  await assert.rejects(invoke(bPage, input(b, "submit", 1, "迟到")), { code: "CONFLICT" });
   const detail = await request("GET", "/" + first.taskId);
   assert.equal(detail.stopReason, "cancelled");
   assert(!("templateVersion" in detail));
@@ -313,8 +357,9 @@ try {
   assert(!JSON.stringify(detail).includes("待清理"));
   const lost = {
     ...base,
-    pageId: workbench.pageId,
-    host: "workbench",
+    pageId: dPage.pageId,
+    host: dPage.host,
+    recipientRef: dPage.recipientRef,
     executionId: d.executionId,
     viewRevision: d.viewRevision,
     recordRevision: 0,
@@ -335,14 +380,15 @@ try {
     code: "FORBIDDEN",
   });
   const auth = await transport.executions("redeem", redeem);
+  assert.equal(auth.executor, "manual");
   await assert.rejects(transport.executions("redeem", redeem), { code: "CONFLICT" });
   const fence = await mud.reconcileFollowup(auth);
   assert.equal(fence.receipt, "rejected");
   await transport.executions("settle", fence);
-  const d2 = await current();
+  const d2 = await current(dPage);
   assert.equal(d2.enabled, true);
   assert.equal(d2.executionId, d.executionId);
-  await invoke({ ...sidebar, recipientRef: "ref34" }, input(d2, "submit", 0, "第二个待办"));
+  await invoke(dPage, input(d2, "submit", 0, "第二个待办"));
   assert.equal(await current(), undefined);
   const failed = [];
   await queue.deliver((id) => failed.push(id));
@@ -355,9 +401,10 @@ try {
   // 在停止事件先到达 Stem、业务提交事实后恢复的场景中，不得释放下一待办占用。
   const partial = await publish(["41", "42"]);
   const later = await publish(["43"]);
-  const submitLate = input(await current(), "submit", 0, "回执丢失前完成");
+  const partialPage = forCustomer("41");
+  const submitLate = input(await current(partialPage), "submit", 0, "回执丢失前完成");
   suppressReceipt = true;
-  await assert.rejects(invoke(workbench, submitLate), { code: "RESULT_UNKNOWN" });
+  await assert.rejects(invoke(partialPage, submitLate), { code: "RESULT_UNKNOWN" });
   assert.equal((await current()).reason, "pending");
   const previewPath = "/" + partial.taskId + "/cancellation";
   await request("POST", "/" + partial.taskId + "/cancel", await request("GET", previewPath));
@@ -366,7 +413,7 @@ try {
   assert.deepEqual(failed, []);
   suppressReceipt = false;
   await queue.recover();
-  assert.equal((await invoke(workbench, submitLate)).receipt, "followup.submitted");
+  assert.equal((await invoke(partialPage, submitLate)).receipt, "followup.submitted");
   const corrected = await transport.executions("detail", { tenantId: "10", todoId: partial.todoId });
   assert.deepEqual(
     corrected.items.map((i) => i.status),
@@ -374,12 +421,16 @@ try {
   );
   await queue.deliver((id) => failed.push(id));
   assert.deepEqual(failed, []);
-  await invoke(workbench, input(await current(), "submit", 0, "完成后继续"));
+  const submitFor = async (id, notes, button = "submit") => {
+    const page = forCustomer(id);
+    return invoke(page, input(await current(page), button, 0, notes));
+  };
+  await submitFor("43", "完成后继续");
   const expiresAt = Date.now() + 2500;
   const expiring = await publish(["51", "52", "53"], { expiresAt });
   const afterExpiry = await publish(["54"]);
-  await invoke(workbench, input(await current(), "submit", 0, "到期前已提交"));
-  await invoke(workbench, input(await current(), "save", 0, "到期清理"));
+  await submitFor("51", "到期前已提交");
+  await submitFor("52", "到期清理", "save");
   await new Promise((resolve) => setTimeout(resolve, Math.max(0, expiresAt - Date.now() + 10)));
   await management.recover();
   await queue.recover();
@@ -417,9 +468,10 @@ try {
   await queue.deliver((id) => failed.push(id));
   assert.deepEqual(failed, []);
   assert.equal((await current()).taskId, afterExpiry.taskId);
-  const withdrawn = await current();
+  const withdrawnPage = forCustomer("54");
+  const withdrawn = await current(withdrawnPage);
   customerAllowed = false;
-  await assert.rejects(invoke(workbench, input(withdrawn, "submit", 0, "客户范围已撤销")), {
+  await assert.rejects(invoke(withdrawnPage, input(withdrawn, "submit", 0, "客户范围已撤销")), {
     code: "FORBIDDEN",
   });
   const [rows] = await pool.execute("SELECT target_line_id FROM mint_customer_followups WHERE todo_id=?", [
@@ -429,10 +481,56 @@ try {
   customerAllowed = true;
   const previousPath = "/" + afterExpiry.taskId;
   await request("POST", previousPath + "/cancel", await request("GET", previousPath + "/cancellation"));
-  const auto = await publish(["31"], { templateId: "34", followupMode: "automatic" });
+  // 同一个预置模板在未关联终端时只提供人工提交，不需要 Celt 租约。
+  const manualPreset = await publish(["31"], { templateId: "34" });
+  const manualView = await view(sidebar);
+  assert.equal(manualView.automatic, false);
+  assert.equal(manualView.form.taskId, manualPreset.taskId);
+  assert.equal(manualView.form.template.mode, "manual");
+  assert.equal(manualView.form.template.actionId, undefined);
+  assert.deepEqual(manualView.form.template.workbenchOrder, ["contact"]);
+  assert.deepEqual(manualView.form.template.sidebarOrder, customized.sidebarOrder);
+  const manualInput = input(manualView.form, "submit", 0, "无终端跟进");
+  assert.equal((await invoke(sidebar, manualInput)).receipt, "followup.submitted");
+  assert.deepEqual(redemptions.at(-1), { executionId: manualView.form.executionId, executor: "manual" });
+  await queue.deliver((id) => failed.push(id));
+  assert.deepEqual(failed, []);
+  assert.equal((await request("GET", "/" + manualPreset.taskId)).status, "completed");
+  assert.equal(await current(), undefined);
+  account.terminalId = "13";
+  assert.deepEqual((await request("GET", "/options")).accounts, [
+    { accountId: "14", label: "测试终端", hasTerminal: true },
+  ]);
+  // 有终端仍可在自动动作开始前人工提交。结算成功后下一任务可直接领取。
+  const replaced = await publish(["31"], { templateId: "34" });
+  const auto = await publish(["31"], { templateId: "34" });
+  const waiting = await request("GET", "/" + replaced.taskId);
+  assert.equal(waiting.followupMode, "automatic");
+  assert.equal(waiting.status, "not_started");
+  assert.equal(waiting.accountLabel, "测试终端");
+  const human = await view(sidebar);
+  assert.equal(human.automatic, false);
+  assert.equal(human.form.taskId, replaced.taskId);
+  assert.equal(human.form.enabled, true);
+  const replacement = input(human.form, "submit", 0, "人工先完成");
+  replacement.values.follow.checked = true;
+  await assert.rejects(invoke(workbench, replacement), { code: "FORBIDDEN" });
+  await assert.rejects(invoke(wrong, replacement), { code: "FORBIDDEN" });
+  const completed = await invoke(sidebar, replacement);
+  assert.deepEqual(completed, { receipt: "followup.submitted", recordRevision: 1 });
+  assert.deepEqual(redemptions.at(-1), { executionId: human.form.executionId, executor: "manual" });
+  assert.deepEqual(await invoke(sidebar, replacement), completed);
+  const replacedDetail = await request("GET", "/" + replaced.taskId);
+  assert.equal(replacedDetail.status, "completed");
+  assert.equal(replacedDetail.completedCount, 1);
+  assert.equal(replacedDetail.items[0].followup.notes, "人工先完成");
+  assert.equal(replacedDetail.items[0].followup.needsFollowUp, true);
+  const settled = await transport.executions("detail", { tenantId: "10", todoId: replaced.todoId });
+  assert.equal(settled.items[0].status, "completed");
   const before = await current();
+  assert.equal(before.taskId, auto.taskId);
   assert.equal(before.enabled, false);
-  const notes = "【自动测试】工作台填写样例";
+  const notes = "【自动测试】侧栏填写样例";
   await assert.rejects(invoke(workbench, input(before, "submit", 0, notes)), { code: "FORBIDDEN" });
   const deviceToken = randomBytes(32).toString("hex");
   const header = "Bearer " + deviceToken;
@@ -447,7 +545,7 @@ try {
     sessionExpiresAt: observedAt + 900000,
     sequence: 1,
     lastSeenAt: observedAt,
-    celtVersion: "0.3.85",
+    celtVersion: "0.3.87",
     capabilities: ["action.flow.v2", "wecom.send_message", "wecom.sidebar_draft.v2"],
     runtimeObservation: sample({ state: "passed", reason: "none" }),
     wecomLoginObservation: sample({ state: "signed_in" }),
@@ -467,12 +565,20 @@ try {
         configuration: null,
       }),
     },
-    (v) => v === "0.3.85",
+    (v) => v === "0.3.87",
     Date.now,
     next,
   );
+  const manualBeforeClaim = await current(sidebar);
+  assert.equal(manualBeforeClaim.enabled, true);
   const { lease } = await device.claim(header);
   assert.equal(lease.taskId, auto.taskId);
+  const pending = await current(sidebar);
+  assert.equal(pending.executionId, lease.executionId);
+  assert.equal(pending.enabled, false);
+  await assert.rejects(invoke(sidebar, input(manualBeforeClaim, "submit", 0, "旧页面人工提交")), {
+    code: "CONFLICT",
+  });
   assert.deepEqual(lease.bundle, bundle);
   assert.equal(lease.template.actionId, "35");
   assert.equal(lease.template.manifestDigest, candidate.digest);
@@ -483,15 +589,19 @@ try {
   const { taskId, todoId, executionId, attemptId, dispatchSeq, leaseToken } = lease;
   const receipt = { taskId, todoId, executionId, attemptId, dispatchSeq, leaseToken };
   assert.equal((await device.start(header, receipt)).accepted, true);
-  const active = await current();
+  const activeView = await view(sidebar);
+  assert.equal(activeView.automatic, true);
+  const active = activeView.form;
   assert.equal(active.enabled, true);
-  await assert.rejects(invoke(sidebar, input(active, "submit", 0, notes)), { code: "FORBIDDEN" });
-  await assert.rejects(invoke(workbench, input(active, "save", 0, notes)), { code: "FORBIDDEN" });
+  await assert.rejects(invoke(workbench, input(active, "submit", 0, notes)), { code: "FORBIDDEN" });
+  await assert.rejects(invoke(wrong, input(active, "submit", 0, notes)), { code: "FORBIDDEN" });
+  await assert.rejects(invoke(sidebar, input(active, "save", 0, notes)), { code: "FORBIDDEN" });
   const complete = input(active, "submit", 0, notes);
   // The desktop click may reach Stem before the browser issues its request.
   await device.result(header, { ...receipt, outcome: "succeeded" });
   assert.equal((await request("GET", "/" + auto.taskId)).completedCount, 0);
-  await invoke(workbench, complete);
+  await invoke(sidebar, complete);
+  assert.deepEqual(redemptions.at(-1), { executionId: active.executionId, executor: "celt" });
   await queue.deliver((id) => failed.push(id));
   assert.deepEqual(failed, []);
   const outcome = await request("GET", "/" + auto.taskId);
@@ -501,7 +611,7 @@ try {
   assert.equal(await current(), undefined);
   // A failure before the first step is definitive. B must be claimable even
   // before Mint consumes A's outbox, and only the actual H5 receipt completes B.
-  const pair = await publish(["31","32"], {templateId:"34",followupMode:"automatic"});
+  const pair = await publish(["31","32"], {templateId:"34"});
   const pairDetail = () => request("GET","/"+pair.taskId);
   const startNext = async (task = pair) => {
     const { lease } = await device.claim(header);
@@ -518,7 +628,7 @@ try {
   await device.result(header, failure);
   const nextAttempt = await startNext();
   assert.notEqual(firstAttempt.executionId,nextAttempt.executionId);
-  const nextForm = await current();
+  const nextForm = await current(bPage);
   assert.equal(nextForm.recipientRef,"ref32");
   await queue.deliver((id) => failed.push(id));
   assert.deepEqual(failed, []);
@@ -528,7 +638,7 @@ try {
   assert.equal(running.reviewCount,0);
   assert.deepEqual(running.items.map(x => x.status),["failed","running"]);
   assert.equal(running.items[0].reason,"before_steps");
-  await invoke(workbench,input(nextForm,"submit",0,notes));
+  await invoke(bPage,input(nextForm,"submit",0,notes));
   await device.result(header, {...nextAttempt, outcome:"succeeded"});
   await queue.deliver((id) => failed.push(id));
   assert.deepEqual(failed, []);
@@ -540,7 +650,7 @@ try {
   assert.equal((await mint.inject({ method:"GET", url:taskPath+"/"+pair.taskId+"/cancellation" })).statusCode,409);
   assert.equal((await device.claim(header)).lease,null);
   // Keep progress in the Stem outbox until cancellation is committed in Mint.
-  const delayed = await publish(["31","32"], { templateId:"34", followupMode:"automatic" });
+  const delayed = await publish(["31","32"], { templateId:"34" });
   const delayedAttempt = await startNext(delayed);
   await device.result(header, {...delayedAttempt, outcome:"failed", steps:[]});
   const delayedPath = "/" + delayed.taskId;
@@ -563,7 +673,7 @@ try {
     const task = await publish(["31"]);
     const form = await current(sidebar);
     assert.equal(form.taskId, task.taskId);
-    assert.equal(form.template.components.length, release === 3 ? 1 : 3);
+    assert.equal(form.template.components.length, release === 3 ? 2 : 3);
     const submission = { ...input(form, "submit", 0, ""), values: {} };
     assert.equal((await invoke(sidebar, submission)).receipt, "followup.submitted");
     await queue.deliver((id) => failed.push(id));
@@ -574,7 +684,7 @@ try {
   }
   assert.deepEqual(failed, []);
   console.log(
-    "Mint / Stem 首项零步骤失败、队列释放、下一项提交与部分完成，单按钮名称、固定文案、侧栏布局与终端投影、 签名自动跟进、人工互斥、换版、双向 HTTP、授权、双端保存与提交、撤权、停止释放、核对封闭、回执丢失、到期和事件确认通过",
+    "Mint / Stem 未关联终端人工跟进、人工抢先提交与队列释放、匹配侧栏写入、自动跟进、签名投影、换版、撤权、取消、回执恢复、到期、部分完成和事件确认通过",
   );
 } finally {
   await Promise.allSettled([mint.close(), stem?.close()]);

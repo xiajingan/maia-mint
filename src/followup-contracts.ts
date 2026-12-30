@@ -14,6 +14,7 @@ const template = { templateId: id, templateVersion: version, manifestDigest: has
 const form = {
   ...template,
   name: ExecutionTemplateDefinitionSchema.properties.name,
+  workbenchOrder: ExecutionTemplateDefinitionSchema.properties.workbenchOrder,
   sidebarOrder: ExecutionTemplateDefinitionSchema.properties.sidebarOrder,
   components: ExecutionTemplateDefinitionSchema.properties.components,
   purpose: Type.Literal("customer_followup"),
@@ -53,6 +54,7 @@ export const Redemption = Type.Object(
     ownerWorkspaceId: id,
     executionId: id,
     attemptId: id,
+    executor: Type.Union([Type.Literal("manual"), Type.Literal("celt")]),
     taskId: id,
     todoId: id,
     targetLineId: id,

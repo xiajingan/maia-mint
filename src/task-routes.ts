@@ -36,6 +36,8 @@ export function registerTaskRoutes(
   const summary = Type.Object({
     taskId: IdSchema,
     accountId: IdSchema,
+    accountLabel: Type.Optional(Type.String()),
+    terminalOffline: Type.Optional(Type.Boolean()),
     templateId: IdSchema,
     followupMode: Type.Optional(Type.Union([Type.Literal("manual"), Type.Literal("automatic")])),
     templateName: Type.String(),
@@ -50,7 +52,7 @@ export function registerTaskRoutes(
     failedCount: Type.Optional(Type.Integer({ minimum: 0, maximum: 32 })),
     reviewCount: Type.Optional(Type.Integer({ minimum: 0, maximum: 32 })),
     status: Type.String({
-      enum: ["queued", "running", "completed", "needs_attention", "partial_success", "failed", "cancelled"],
+      enum: ["not_started", "running", "completed", "needs_attention", "partial_success", "failed", "cancelled"],
     }),
   });
   const detail = Type.Object({
@@ -60,7 +62,7 @@ export function registerTaskRoutes(
         targetId: IdSchema,
         name: Type.String(),
         status: Type.String({
-          enum: ["queued", "running", "review", "completed", "failed", "cancelled", "expired"],
+          enum: ["not_started", "running", "review", "completed", "failed", "cancelled", "expired"],
         }),
         reason: Type.Optional(ProgressReason),
         sendStatus: Type.Optional(Type.String({ enum: ["sent", "not_sent", "unknown"] })),
@@ -100,7 +102,7 @@ export function registerTaskRoutes(
         security,
         response: {
           200: Type.Object({
-            accounts: Type.Array(Type.Object({ accountId: IdSchema, label: Type.String() })),
+            accounts: Type.Array(Type.Object({ accountId: IdSchema, label: Type.String(), hasTerminal: Type.Optional(Type.Boolean()) })),
             nextCursor: Type.Optional(IdSchema),
           }),
         },
@@ -265,7 +267,7 @@ export function registerTaskRoutes(
         ownerWorkspaceId: IdSchema,
         ownerUserId: IdSchema,
         accountId: IdSchema,
-        terminalId: IdSchema,
+        terminalId: Type.Union([IdSchema, Type.Null()]),
         instanceId: IdSchema,
         bindingVersion: Type.Integer({ minimum: 1 }),
         targetId: Type.Optional(IdSchema),

@@ -63,6 +63,7 @@ export const ExecutionTemplateDefinitionSchema = Type.Object(
       ),
     ),
     mainAction: Type.Union([Type.Object({ id, version }, strict), Type.Null()]),
+    workbenchOrder: Type.Optional(Type.Array(buttonId, { uniqueItems: true, maxItems: 12 })),
     sidebarOrder: Type.Optional(Type.Array(buttonId, { uniqueItems: true, maxItems: 12 })),
     components: Type.Array(ExecutionComponentSchema, { maxItems: 12 }),
   },

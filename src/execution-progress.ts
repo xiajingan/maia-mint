@@ -160,7 +160,7 @@ export function summarize(items: { status: string }[], stop?: Policy["stopReason
     if (reviewCount) return "needs_attention";
     if (completedCount === items.length) return "completed";
     if (completedCount + failedCount === items.length) return completedCount ? "partial_success" : "failed";
-    return completedCount || failedCount || count("running") ? "running" : "queued";
+    return completedCount || failedCount || count("running") ? "running" : "not_started";
   }
   return { completedCount, failedCount, reviewCount, status: status() };
 }

@@ -320,7 +320,7 @@ export function createFollowups(
       await db.transaction((tx) => lockTask(tx, BigInt(s.todoId)));
       throw new MudError("CONFLICT");
     }
-    if (registered.mode === "automatic" && page.host !== "workbench") throw new MudError("FORBIDDEN");
+    if (page.host !== "sidebar") throw new MudError("FORBIDDEN");
     const { executionId, viewRevision, recordRevision, buttonId, requestId } = input;
     const requestDigest = digest(
       JSON.stringify([
@@ -414,8 +414,8 @@ export function createFollowups(
             throw new MudError("FORBIDDEN");
           values = mapFollowup(binding.inputs, input.values, submit, template.components);
           if (
-            template.mode === "automatic" &&
-            (!submit ||
+            auth.executor === "celt" &&
+            (template.mode !== "automatic" || !submit ||
               recordRevision !== 0 ||
               values.needsFollowUp ||
               !/^【自动测试】[^\r\n]+$/u.test(values.notes))

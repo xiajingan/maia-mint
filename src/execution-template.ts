@@ -8,15 +8,16 @@ import { builtinIds } from "../domain/work-builtins.js";
 import { MudError } from "../domain/errors.js";
 
 export function orderedComponents<T extends { id: string }>(
-  template: { components: T[]; sidebarOrder?: string[] },
+  template: { components: T[]; workbenchOrder?: string[]; sidebarOrder?: string[] },
   sidebar: boolean,
 ): T[] {
-  const { components, sidebarOrder } = template;
-  if (!sidebar || sidebarOrder === undefined) return components;
+  const { components } = template;
+  const order = sidebar ? template.sidebarOrder : template.workbenchOrder;
+  if (!order) return components;
   const byId = new Map(components.map(c => [c.id, c]));
-  if (components.length !== sidebarOrder.length || new Set(sidebarOrder).size !== components.length)
+  if (new Set(order).size !== order.length)
     throw new MudError("INCOMPATIBLE");
-  return sidebarOrder.map(id => {
+  return order.map(id => {
     const component = byId.get(id);
     if (!component) throw new MudError("INCOMPATIBLE");
     return component;
@@ -66,8 +67,19 @@ export function validateTemplate(
   if (new Set(components.map((c) => c.id)).size !== components.length)
     throw new MudError("INCOMPATIBLE");
   const sidebar = orderedComponents(template, true);
+  const workbench = draft && !components.length ? [] : orderedComponents(template, false);
+  if (!draft && (!sidebar.length || !workbench.length || new Set([...sidebar, ...workbench]).size !== components.length))
+    throw new MudError("INCOMPATIBLE");
+  if (binding && (workbench[0]?.id !== "code" || workbench.at(-1)?.id !== "submit"))
+    throw new MudError("INCOMPATIBLE");
   if (template.purpose === "customer_followup") {
     if (binding) throw new MudError("FORBIDDEN");
+    if (!draft && (
+      workbench.length !== 1 || workbench[0]?.type !== "contact" ||
+      components.filter(c => c.type === "contact").length !== 1 ||
+      !sidebar.some(c => c.type === "contact") ||
+      components.some(c => c.type !== "contact" && !sidebar.includes(c))
+    )) throw new MudError("INCOMPATIBLE");
     return validateForm(template, draft);
   }
   if (
@@ -115,7 +127,9 @@ export function validateTemplate(
   if (
     !binding &&
     !draft &&
-    (components.filter((c) => c.type === "contact").length !== 1 ||
+    (!workbench.some(c => c.type === "contact") || !sidebar.some(c => c.type === "contact") ||
+      !sidebar.some(c => c.type === "text") ||
+      components.filter((c) => c.type === "contact").length !== 1 ||
       components.filter((c) => c.type === "text").length !== 1)
   )
     throw new MudError("INCOMPATIBLE");
@@ -131,6 +145,7 @@ export function addTaskTemplates(
 ) {
   const template: Template = {
     name: "客户单聊文本",
+    workbenchOrder: ["who"],
     environment: "wecom",
     mainAction: { id: "26", version: 1 },
     components: [

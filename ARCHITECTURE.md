@@ -6,13 +6,13 @@
 
 ## 1. 定位与边界
 
-Mint 将单目标发送、联系人/群群发和获准群管理意图整理为 Stem Task Command，负责草稿、目标解析、去重、影响预览、发送时间安排和只读结果投影。模板链路由 Mint 保存 Task、按执行账号划分的 Todo 和冻结目标。Mud 提供账号、授权与资产，Stem 保存 Execution、ExecutionAttempt、步骤及回执，Mint 不直控 Celt/Vine。
+账号任务由 Mint 保存 Task、按执行账号划分的 Todo 和冻结目标。Mud 提供账号与授权事实，Stem 保存 Execution、ExecutionAttempt、步骤及回执，Mint 不直控 Celt/Vine。
 
-业务范围、目标排除和确认见[群发与素材](../docs/product/constraints/reach.md)；草稿只保存未完成任务，不是可反复套用的模板。Workflow、暂停、多账号、标签及周期能力按[当前范围](../docs/product/mint/overview.md#当前范围与技术入口)采用，不复活业务回放或预设平台。
+业务范围、目标排除和确认见[群发与素材](../docs/product/constraints/reach.md)；草稿只保存未完成任务，不是可反复套用的模板。Workflow、暂停、多账号、标签及周期能力按[当前范围](../docs/product/mint/overview.md#当前范围与技术入口)采用，不提供业务回放。
 
-Mint 是业务 App，与 Tea 共用每渠道唯一的 ChannelApp 和对应企业实例。安装后联系人由 Mud 自动同步，Celt 登录核对后登记执行账号；Mint 首个任务不要求开通 Tea 存档。客户添加 US-092 是 draft，平台能力与交互确认前不开放。
+Mint 是业务 App，与 Tea 共用每渠道唯一的 ChannelApp 和对应企业实例。安装后联系人由 Mud 自动同步，未绑定终端的执行账号由本人操作；Mint 首个任务不要求开通 Tea 存档。客户添加 US-092 是 draft，平台能力与交互确认前不开放。
 
-现行[任务模块](docs/tech/fixed-tasks.md)支持按模板向同一账号的多个目标提交，任务创建入口只接受发布过的模板，当前项和回执由 Stem 维护。下文的批量预览、安排、独立提交与投影记录为后续设计。
+现行[任务模块](docs/tech/fixed-tasks.md)支持按模板向同一账号的多个目标提交，任务创建入口只接受发布过的模板，创建人不选择执行模式。当前项、排队和执行回执归 Stem。Mint 汇总业务结果，任务和待办没有排队状态。本人处理使待办状态变化时，Mint 通知 Stem 撤销对应执行。下文的批量预览、安排、独立提交与投影记录属于条件能力。
 
 ## 2. 结构与数据
 

@@ -56,10 +56,13 @@ export function createTasks({
   async function sendAccount(actor: Subject, accountId: string) {
     if (!channelAppId || !accountNameTargets) throw new MudError("UNAVAILABLE");
     const [target] = await accountNameTargets(actor, [accountId]);
-    if (!target?.terminalId || target.accountId !== accountId)
-      throw new MudError("NOT_FOUND");
-    const bound = await ownedAccount(actor, target.terminalId);
+    if (!target || target.accountId !== accountId) throw new MudError("NOT_FOUND");
+    const bound = target.terminalId
+      ? await ownedAccount(actor, target.terminalId)
+      : await store.transaction(tx => tx.accountForMember(target.instanceId, target.contactId));
     if (
+      !bound || bound.ownerUserId !== actor.userId ||
+      bound.terminalId !== target.terminalId ||
       bound.accountId !== accountId ||
       bound.bindingVersion !== target.bindingVersion ||
       bound.contactId !== target.contactId
@@ -91,8 +94,8 @@ export function createTasks({
       return {
         accounts: accounts
           .slice(0, 32)
-          .flatMap(({ accountId, terminal }) =>
-            terminal ? [{ accountId, label: terminal.name }] : [],
+          .map(({ accountId, terminal }) =>
+            ({ accountId, label: terminal?.name ?? "未关联终端", hasTerminal: !!terminal }),
           ),
         ...(accounts.length > 32 && { nextCursor: accounts[31]!.accountId }),
       };
