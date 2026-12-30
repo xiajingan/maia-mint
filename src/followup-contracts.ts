@@ -11,19 +11,19 @@ const version = Type.Integer({ minimum: 1 }),
 const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 const uuid = Type.String({ pattern: "^[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}$" });
 const template = { templateId: id, templateVersion: version, manifestDigest: hash };
-export const ManualTemplate = Type.Object(
-  {
-    ...template,
-    name: ExecutionTemplateDefinitionSchema.properties.name,
-    components: ExecutionTemplateDefinitionSchema.properties.components,
-    purpose: Type.Literal("customer_followup"),
-    mode: Type.Literal("manual"),
-    bindings: Type.Array(FormBindingSchema, { minItems: 1, maxItems: 12 }),
-    completion: Type.Required(Type.Pick(ExecutionTemplateDefinitionSchema, ["completion"])).properties
-      .completion,
-  },
-  strict,
-);
+const form = {
+  ...template,
+  name: ExecutionTemplateDefinitionSchema.properties.name,
+  components: ExecutionTemplateDefinitionSchema.properties.components,
+  purpose: Type.Literal("customer_followup"),
+  bindings: Type.Array(FormBindingSchema, { minItems: 1, maxItems: 12 }),
+  completion: Type.Required(Type.Pick(ExecutionTemplateDefinitionSchema, ["completion"])).properties
+    .completion,
+};
+export const FollowupTemplate = Type.Union([
+  Type.Object({ ...form, mode: Type.Literal("manual") }, strict),
+  Type.Object({ ...form, mode: Type.Literal("automatic"), actionId: id, actionVersion: version }, strict),
+]);
 const page = {
   tenantId: id,
   instanceId: id,
@@ -38,6 +38,7 @@ export type PageScope = Static<typeof Page>;
 export const Grant = Type.Object(
   {
     invocationId: uuid,
+    template: FollowupTemplate,
     token: Type.Optional(Type.String({ pattern: "^[a-zA-Z0-9_-]{43}$" })),
     state: Type.Union([Type.Literal("issued"), Type.Literal("redeemed"), Type.Literal("settled")]),
   },

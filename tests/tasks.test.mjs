@@ -10,7 +10,6 @@ const actor = { tenantId: "10", userId: "11" },
 const input = {
   accountId: "12",
   templateId: "25",
-  templateVersion: 1,
   targetIds: ["201", "202"],
   text: "测试",
   requestId: randomUUID(),

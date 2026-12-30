@@ -31,7 +31,7 @@ export const operations = [
   ...operation,
   version: 1 as const,
   inputs,
-  modes: ["manual"],
+  modes: operation.eligibleForCompletion ? ["manual", "automatic"] : ["manual"],
   purpose: "customer_followup" as const,
 }));
 export const CatalogSchema = Type.Object(
@@ -40,7 +40,6 @@ export const CatalogSchema = Type.Object(
       Type.Object(
         {
           id: Type.String(),
-          version: Type.Literal(1),
           name: Type.String(),
           effect: Type.String(),
           receipt: Type.String(),
@@ -69,7 +68,7 @@ function incompatible(): never {
   throw new MudError("INCOMPATIBLE");
 }
 export function validateForm(def: Definition, draft: boolean) {
-  if (def.mode !== "manual" || def.mainAction !== null) incompatible();
+  if (def.mode !== (def.mainAction ? "automatic" : "manual")) incompatible();
   const components = new Map(def.components.map((c) => [c.id, c]));
   for (const c of def.components) {
     if (
@@ -87,17 +86,12 @@ export function validateForm(def: Definition, draft: boolean) {
   if (draft) return;
   const bindings = def.bindings ?? [];
   const ids = new Set(bindings.map((b) => b.button));
-  if (
-    ids.size !== bindings.length ||
-    def.components.some((c) => c.action === "invoke" && !ids.has(c.id))
-  )
+  if (ids.size !== bindings.length || def.components.some((c) => c.action === "invoke" && !ids.has(c.id)))
     incompatible();
   const first = bindings[0]?.inputs;
   let ends = 0;
   for (const b of bindings) {
-    const op = operations.find(
-      (o) => o.id === b.operation.id && o.version === b.operation.version,
-    );
+    const op = operations.find((o) => o.id === b.operation.id && o.version === b.operation.version);
     if (!op || components.get(b.button)?.action !== "invoke") incompatible();
     const { notes, needsFollowUp } = b.inputs;
     if (
@@ -112,11 +106,7 @@ export function validateForm(def: Definition, draft: boolean) {
       incompatible();
     if (op.eligibleForCompletion) {
       ends++;
-      if (
-        def.completion?.button !== b.button ||
-        def.completion.receipt !== op.receipt
-      )
-        incompatible();
+      if (def.completion?.button !== b.button || def.completion.receipt !== op.receipt) incompatible();
     }
   }
   if (ends !== 1) incompatible();
@@ -125,21 +115,11 @@ type Mapping = { notes: string; needsFollowUp: string };
 function field(values: Record<string, unknown>, ref: string) {
   const [id, key] = ref.split(".");
   const row = id && Object.hasOwn(values, id) ? values[id] : null;
-  if (
-    !row ||
-    typeof row !== "object" ||
-    !key ||
-    Object.keys(row).length !== 1 ||
-    !Object.hasOwn(row, key)
-  )
+  if (!row || typeof row !== "object" || !key || Object.keys(row).length !== 1 || !Object.hasOwn(row, key))
     throw new MudError("INVALID_INPUT");
   return (row as Record<string, unknown>)[key];
 }
-export function mapFollowup(
-  mapping: Mapping,
-  values: Record<string, unknown>,
-  submit: boolean,
-) {
+export function mapFollowup(mapping: Mapping, values: Record<string, unknown>, submit: boolean) {
   const raw = field(values, mapping.notes),
     flag = field(values, mapping.needsFollowUp);
   if (
@@ -153,10 +133,7 @@ export function mapFollowup(
     throw new MudError("INVALID_INPUT");
   return { notes: submit ? raw.trim() : raw, needsFollowUp: flag };
 }
-export function formValues(
-  mapping: Mapping,
-  record: { notes: string; needsFollowUp: boolean },
-) {
+export function formValues(mapping: Mapping, record: { notes: string; needsFollowUp: boolean }) {
   return {
     [mapping.notes.slice(0, -6)]: { value: record.notes },
     [mapping.needsFollowUp.slice(0, -8)]: { checked: record.needsFollowUp },
@@ -167,9 +144,9 @@ export function followupTemplate(): Definition {
   return {
     name: "客户跟进记录",
     environment: "wecom",
-    mainAction: null,
+    mainAction: { id: "35", version: 1 },
     purpose: "customer_followup",
-    mode: "manual",
+    mode: "automatic",
     components: [
       {
         id: "notes",

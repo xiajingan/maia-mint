@@ -8,6 +8,7 @@ import type { SecretRecord } from "../domain/wecom.js";
 import type { ManagementDeps, Registration } from "./execution-management.js";
 import { entries, lines, policies, receipts, todos } from "./followup-tables.js";
 import {
+  FollowupTemplate,
   Fields,
   Grant,
   Page,
@@ -112,15 +113,15 @@ export function createFollowups(
         authorized.targetLineId !== target.targetLineId ||
         authorized.recipientRef !== target.recipientRef ||
         authorized.template.templateId !== s.template.templateId ||
-        authorized.template.templateVersion !== s.template.templateVersion ||
-        authorized.template.manifestDigest !== s.template.manifestDigest
+        authorized.template.mode !== s.template.mode
       )
         throw new MudError("FORBIDDEN");
     }
     return { s, template: s.template, target, actor, a };
   }
   async function verifyRead({ s, actor, target, a }: Awaited<ReturnType<typeof context>>) {
-    const asset = await d.assets.resolveManual(actor, {
+    if (!("purpose" in s.template) || s.template.mode !== "manual") throw new MudError("FORBIDDEN");
+    const asset = await d.assets.resolveManualStarted(actor, {
       id: s.template.templateId,
       version: s.template.templateVersion,
     });
@@ -311,18 +312,12 @@ export function createFollowups(
     if (!Number.isSafeInteger(sessionExpiresAt) || sessionExpiresAt <= Date.now())
       throw new MudError("OPERATION_EXPIRED");
     // 写入的实时客户和模板权限由 Stem 兑换时回调 /authorize 核实。兑换后再次核对本人绑定。
-    const { s, target, template, actor } = await context(page, input.executionId);
+    const { s, target, template: registered, actor } = await context(page, input.executionId);
     if ("expiresAt" in s && s.expiresAt !== undefined && s.expiresAt <= Date.now()) {
       await db.transaction((tx) => lockTask(tx, BigInt(s.todoId)));
       throw new MudError("CONFLICT");
     }
-    const binding = template.bindings.find((b) => b.button === input.buttonId);
-    if (
-      !binding ||
-      (binding.operation.id === "mint.followup.submit") !== (template.completion.button === input.buttonId)
-    )
-      throw new MudError("FORBIDDEN");
-    const values = mapFollowup(binding.inputs, input.values, binding.operation.id === "mint.followup.submit");
+    if (registered.mode === "automatic" && page.host !== "workbench") throw new MudError("FORBIDDEN");
     const { executionId, viewRevision, recordRevision, buttonId, requestId } = input;
     const requestDigest = digest(
       JSON.stringify([
@@ -332,8 +327,7 @@ export function createFollowups(
         recordRevision,
         buttonId,
         requestId,
-        values.notes,
-        values.needsFollowUp,
+        Object.entries(input.values).sort(([a], [b]) => a.localeCompare(b)),
       ]),
     );
     const { tenantId, accountId, instanceId, bindingVersion, pageId, host, recipientRef } = page;
@@ -359,7 +353,15 @@ export function createFollowups(
         sessionExpiresAt,
       });
       if (!Check(Grant, grant)) throw new MudError("UNAVAILABLE");
-      const { invocationId, token } = grant;
+      const { invocationId, token, template } = grant;
+      // The registered template is an admission hint. A later customer may have
+      // claimed a newer publication. Only Stem's authorized grant fixes the mapping.
+      if (
+        !Check(FollowupTemplate, template) ||
+        template.templateId !== registered.templateId ||
+        template.mode !== registered.mode
+      )
+        throw new MudError("FORBIDDEN");
       const [prior] = await db.select().from(receipts).where(identity(tenantId, invocationId));
       let row = prior;
       if (!row) {
@@ -392,11 +394,36 @@ export function createFollowups(
           auth.templateVersion !== template.templateVersion ||
           auth.manifestDigest !== template.manifestDigest ||
           auth.buttonId !== buttonId ||
-          auth.operation.id !== binding.operation.id ||
+          auth.operation.version !== 1 ||
           auth.viewRevision !== viewRevision ||
           auth.recordRevision !== recordRevision
         )
           throw new MudError("FORBIDDEN");
+        let values: ReturnType<typeof mapFollowup>;
+        try {
+          const binding = template.bindings.find((b) => b.button === buttonId);
+          const submit = auth.operation.id === "mint.followup.submit";
+          if (
+            !binding ||
+            auth.operation.id !== binding.operation.id ||
+            submit !== (template.completion.button === buttonId)
+          )
+            throw new MudError("FORBIDDEN");
+          values = mapFollowup(binding.inputs, input.values, submit);
+          if (
+            template.mode === "automatic" &&
+            (!submit ||
+              recordRevision !== 0 ||
+              values.needsFollowUp ||
+              !/^【自动测试】[^\r\n]+$/u.test(values.notes))
+          )
+            throw new MudError("INVALID_INPUT");
+        } catch (error) {
+          // Close the redeemed invocation before returning a validation error.
+          const rejected = await db.transaction(async (tx) => record(tx, auth, BigInt(await d.next())));
+          await lifecycle.deliver(rejected);
+          throw error;
+        }
         const fields = await records.seal(
           purpose(tenantId, s.todoId, target.targetLineId, recordRevision + 1),
           values,

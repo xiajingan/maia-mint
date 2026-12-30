@@ -1,5 +1,5 @@
 import { Redemption } from "./followup-contracts.js";
-import { ExecutionEvent, CreateTaskSchema } from "./execution-management.js";
+import { latestTemplate, ExecutionEvent, CreateTaskSchema } from "./execution-management.js";
 import type { Tasks } from "./tasks.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { Type, type Static } from "typebox";
@@ -14,16 +14,10 @@ import { createTaskValidator } from "./task-validator.js";
 import type { StemTerminals } from "../infrastructure/stem-terminals.js";
 import type { BrowserSubject } from "../http/routes.js";
 const ajv = createTaskValidator();
-const TaskIdSchema = Type.Object(
-  { taskId: IdSchema },
-  { additionalProperties: false },
-);
+const TaskIdSchema = Type.Object({ taskId: IdSchema }, { additionalProperties: false });
 
 function requireJson(req: FastifyRequest) {
-  if (
-    req.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase() !==
-    "application/json"
-  )
+  if (req.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json")
     throw new MudError("INVALID_INPUT");
 }
 
@@ -42,28 +36,18 @@ export function registerTaskRoutes(
     taskId: IdSchema,
     accountId: IdSchema,
     templateId: IdSchema,
-    templateVersion: Type.Integer({ minimum: 1 }),
+    followupMode: Type.Optional(Type.Union([Type.Literal("manual"), Type.Literal("automatic")])),
     templateName: Type.String(),
     purpose: Type.Optional(Type.Literal("customer_followup")),
     expiresAt: Type.Optional(Type.Integer()),
     stoppedAt: Type.Optional(Type.Integer()),
-    stopReason: Type.Optional(
-      Type.Union([Type.Literal("cancelled"), Type.Literal("expired")]),
-    ),
+    stopReason: Type.Optional(Type.Union([Type.Literal("cancelled"), Type.Literal("expired")])),
     pendingConfirmation: Type.Optional(Type.Boolean()),
     createdAt: Type.String(),
     targetCount: Type.Integer({ minimum: 1, maximum: 32 }),
     completedCount: Type.Integer({ minimum: 0, maximum: 32 }),
     status: Type.String({
-      enum: [
-        "queued",
-        "running",
-        "completed",
-        "needs_attention",
-        "partial_success",
-        "failed",
-        "cancelled",
-      ],
+      enum: ["queued", "running", "completed", "needs_attention", "partial_success", "failed", "cancelled"],
     }),
   });
   const detail = Type.Object({
@@ -75,9 +59,7 @@ export function registerTaskRoutes(
         status: Type.String({
           enum: ["queued", "completed", "failed", "cancelled", "expired"],
         }),
-        sendStatus: Type.Optional(
-          Type.String({ enum: ["sent", "not_sent", "unknown"] }),
-        ),
+        sendStatus: Type.Optional(Type.String({ enum: ["sent", "not_sent", "unknown"] })),
         followup: Type.Optional(
           Type.Object({
             notes: Type.String(),
@@ -103,10 +85,7 @@ export function registerTaskRoutes(
     },
     async (req) => {
       requireJson(req);
-      return service().publish(
-        await subject(req.headers.authorization),
-        req.body,
-      );
+      return service().publish(await subject(req.headers.authorization), req.body);
     },
   );
   app.get<{ Querystring: { cursor?: string } }>(
@@ -117,24 +96,16 @@ export function registerTaskRoutes(
         security,
         response: {
           200: Type.Object({
-            accounts: Type.Array(
-              Type.Object({ accountId: IdSchema, label: Type.String() }),
-            ),
+            accounts: Type.Array(Type.Object({ accountId: IdSchema, label: Type.String() })),
             nextCursor: Type.Optional(IdSchema),
           }),
         },
-        querystring: Type.Object(
-          { cursor: Type.Optional(IdSchema) },
-          { additionalProperties: false },
-        ),
+        querystring: Type.Object({ cursor: Type.Optional(IdSchema) }, { additionalProperties: false }),
       },
     },
     async (req, reply) => {
       void reply.header("Cache-Control", "private, no-store");
-      return service().options(
-        await subject(req.headers.authorization),
-        req.query.cursor,
-      );
+      return service().options(await subject(req.headers.authorization), req.query.cursor);
     },
   );
   app.post<{ Body: SearchWecomRecipients }>(
@@ -151,10 +122,7 @@ export function registerTaskRoutes(
     async (req, reply) => {
       requireJson(req);
       void reply.header("Cache-Control", "private, no-store");
-      return service().recipients(
-        await subject(req.headers.authorization),
-        req.body,
-      );
+      return service().recipients(await subject(req.headers.authorization), req.body);
     },
   );
   app.get<{ Querystring: { cursor?: string } }>(
@@ -169,10 +137,7 @@ export function registerTaskRoutes(
             nextCursor: Type.Optional(IdSchema),
           }),
         },
-        querystring: Type.Object(
-          { cursor: Type.Optional(IdSchema) },
-          { additionalProperties: false },
-        ),
+        querystring: Type.Object({ cursor: Type.Optional(IdSchema) }, { additionalProperties: false }),
       },
     },
     async (req, reply) => {
@@ -196,9 +161,7 @@ export function registerTaskRoutes(
       const actor = await subject(req.headers.authorization);
       await service().access(actor);
       void reply.header("Cache-Control", "private, no-store");
-      const [task] = (
-        await service().management.list(actor, undefined, req.params.taskId)
-      ).items;
+      const [task] = (await service().management.list(actor, undefined, req.params.taskId)).items;
       if (!task) throw new MudError("NOT_FOUND");
       return task;
     },
@@ -261,10 +224,7 @@ export function registerTaskRoutes(
   );
   if (tasks?.management && stem) {
     const m = tasks.management;
-    const timer = setInterval(
-      () => void m.recover().catch(() => app.log.warn("Mint 待办分发待重试")),
-      15000,
-    );
+    const timer = setInterval(() => void m.recover().catch(() => app.log.warn("Mint 待办分发待重试")), 15000);
     timer.unref();
     app.addHook("onClose", async () => {
       clearInterval(timer);
@@ -296,6 +256,7 @@ export function registerTaskRoutes(
     const scope = Type.Object(
       {
         purpose: Type.Optional(Type.Literal("customer_followup")),
+        followupMode: Type.Optional(Type.Union([Type.Literal("manual"), Type.Literal("automatic")])),
         tenantId: IdSchema,
         ownerWorkspaceId: IdSchema,
         ownerUserId: IdSchema,
@@ -304,16 +265,14 @@ export function registerTaskRoutes(
         instanceId: IdSchema,
         bindingVersion: Type.Integer({ minimum: 1 }),
         targetId: Type.Optional(IdSchema),
-        recipientRef: Type.Optional(
-          Type.String({ minLength: 1, maxLength: 191 }),
-        ),
+        recipientRef: Type.Optional(Type.String({ minLength: 1, maxLength: 191 })),
         templateId: IdSchema,
         templateVersion: Type.Integer({ minimum: 1 }),
         manifestDigest: Type.String({ minLength: 32, maxLength: 128 }),
       },
       { additionalProperties: false },
     );
-    for (const op of ["authorize", "bundle"]) {
+    for (const op of ["authorize", "bundle", "latest"]) {
       app.post<{ Body: Static<typeof scope> }>(
         "/internal/mud/v1/executions/" + op,
         {
@@ -337,29 +296,24 @@ export function registerTaskRoutes(
           if (b.targetId || b.recipientRef) {
             if (!b.targetId || !b.recipientRef) throw new MudError("FORBIDDEN");
             const [target] = await m.recipients(s, [b.targetId]);
-            if (target?.recipientRef !== b.recipientRef)
-              throw new MudError("FORBIDDEN");
+            if (target?.recipientRef !== b.recipientRef) throw new MudError("FORBIDDEN");
           }
-          if (b.purpose === "customer_followup") {
+          if (Boolean(b.purpose) !== Boolean(b.followupMode)) throw new MudError("FORBIDDEN");
+          if (op === "latest")
+            return { template: await latestTemplate(m.assets, actor, b.templateId, b.followupMode) };
+          if (b.followupMode === "manual") {
             if (op !== "authorize") throw new MudError("FORBIDDEN");
-            const manual = await m.assets.resolveManual(actor, {
+            const manual = await m.assets.resolveManualStarted(actor, {
               id: b.templateId,
               version: b.templateVersion,
             });
-            if (!manual || manual.manifestDigest !== b.manifestDigest)
-              throw new MudError("FORBIDDEN");
+            if (!manual || manual.manifestDigest !== b.manifestDigest) throw new MudError("FORBIDDEN");
             return { authorized: true };
           }
-          const a = await m.assets.resolve(
-            actor,
-            b.templateId,
-            b.templateVersion,
-          );
-          if (a.manifestDigest !== b.manifestDigest)
-            throw new MudError("FORBIDDEN");
-          return op === "bundle"
-            ? { bundle: a.bundle, tracePlan: a.tracePlan }
-            : { authorized: true };
+          const a = await m.assets.resolveStarted(actor, b.templateId, b.templateVersion, b.manifestDigest);
+          if (a.definition.purpose !== b.purpose) throw new MudError("FORBIDDEN");
+          if (a.manifestDigest !== b.manifestDigest) throw new MudError("FORBIDDEN");
+          return op === "bundle" ? { bundle: a.bundle, tracePlan: a.tracePlan } : { authorized: true };
         },
       );
     }

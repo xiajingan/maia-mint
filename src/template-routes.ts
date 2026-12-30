@@ -4,10 +4,7 @@ import type { AutomationAssets } from "../application/automation-assets.js";
 import { AutomationQuerySchema } from "../contracts/automation-assets.js";
 import { WorkErrorSchema } from "../contracts/action-definitions.js";
 import { MudError } from "../domain/errors.js";
-import {
-  operations as formOperations,
-  CatalogSchema,
-} from "./template-operations.js";
+import { operations as formOperations, CatalogSchema } from "./template-operations.js";
 
 export function registerTemplateOperations(
   server: FastifyInstance,
@@ -28,10 +25,14 @@ export function registerTemplateOperations(
     },
     async (req) => {
       const user = await actor(req.headers.authorization);
-      if (user.tenantId !== req.query.workspaceId)
-        throw new MudError("NOT_FOUND");
+      if (user.tenantId !== req.query.workspaceId) throw new MudError("NOT_FOUND");
       await assets.assertUse(user);
-      return { operations: formOperations };
+      return {
+        operations: formOperations.map(({ version, ...operation }) => {
+          void version;
+          return operation;
+        }),
+      };
     },
   );
 }

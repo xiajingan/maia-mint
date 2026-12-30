@@ -53,7 +53,7 @@ export const ExecutionTemplateDefinitionSchema = Type.Object(
     name,
     environment: Type.Literal("wecom"),
     purpose: Type.Optional(Type.Literal("customer_followup")),
-    mode: Type.Optional(Type.Literal("manual")),
+    mode: Type.Optional(Type.Union([Type.Literal("manual"),Type.Literal("automatic")])),
     bindings: Type.Optional(Type.Array(FormBindingSchema, { maxItems: 12 })),
     completion: Type.Optional(
       Type.Object(

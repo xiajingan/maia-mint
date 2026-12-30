@@ -1,7 +1,7 @@
 // 先构建相邻的 Mud、Stem。只连本机隔离 TiDB，不调用外部企微。
 // MINT_TIDB_PORT=15400 node scripts/test-followup-services.mjs
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, sign, randomBytes, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,6 +10,10 @@ import { buildApp } from "../../maia-stem/dist/app.js";
 import { openDatabase } from "../../maia-stem/dist/db.js";
 import { migrateDatabase } from "../../maia-stem/dist/migration.js";
 import { createMudClient } from "../../maia-stem/dist/mud.js";
+import { taskService } from "../../maia-stem/dist/task.js";
+import { terminals } from "../../maia-stem/dist/schema.js";
+import { graph, addSystem } from "../../maia-mud/dist/domain/action-graph.js";
+import { verifiedBundle } from "../../maia-mud/dist/domain/work-package.js";
 import { executionStore } from "../../maia-stem/dist/execution-store.js";
 import { createManagement } from "../../maia-mud/dist/mint/execution-management.js";
 import { registerTaskRoutes } from "../../maia-mud/dist/mint/task-routes.js";
@@ -58,6 +62,8 @@ try {
   let mud;
   // 服务只在对方已启动后才开始业务请求。所有跨服务调用均走真实 HTTP、JWT 和 Schema。
   const gateway = {
+    latestExecutionTemplate: (input) => mud.latestExecutionTemplate(input),
+    executionBundle: (input) => mud.executionBundle(input),
     authorizeExecution: (input) => mud.authorizeExecution(input),
     executionEvent: (input) => mud.executionEvent(input),
     reconcileFollowup: (input) => mud.reconcileFollowup(input),
@@ -67,7 +73,7 @@ try {
     mud: gateway,
     inboundKey,
     outboundKey,
-    minimumCeltVersion: "1.0.0",
+    minimumCeltVersion: "0.3.82",
     nextTaskId: next,
   });
   const listen = { host: "127.0.0.1", port: 0 };
@@ -88,6 +94,37 @@ try {
     bindingVersion: 1,
   };
   let allowed = true;
+  let currentRelease = 1;
+  let incompatible = false;
+  function publishedForm(templateVersion) {
+    if (incompatible) throw new MudError("INCOMPATIBLE");
+    const definition = followupTemplate();
+    if (templateVersion >= 2) {
+      definition.components[0].id = "summary";
+      for (const b of definition.bindings) b.inputs.notes = "summary.value";
+    }
+    return { definition, templateVersion, manifestDigest: String(templateVersion).repeat(64) };
+  }
+  // Sign the actual system template and action graph using a throwaway test key.
+  const state = { assets: [], versions: [] };
+  addSystem(state);
+  const plan = graph(state, "11", { id: "34" });
+  const candidate = plan.packageFor("10");
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const bundle = verifiedBundle(
+    candidate,
+    sign(null, candidate.manifest, privateKey).toString("base64url"),
+    publicKey,
+  );
+  const delivery = {
+    definition: plan.version.definition,
+    templateVersion: plan.version.version,
+    manifestDigest: candidate.digest,
+    actionId: plan.executable.pin.id,
+    actionVersion: plan.executable.pin.version,
+    bundle,
+    tracePlan: plan.executable.trace,
+  };
   let customerChecks = 0;
   let customerAllowed = true;
   let suppressReceipt = false;
@@ -106,10 +143,18 @@ try {
       },
     },
     assets: {
+      resolve: async (_, id) => {
+        assert.equal(id, "34");
+        return delivery;
+      },
+      resolveStarted: async (_, id, revision, digest) => {
+        assert.deepEqual([id, revision, digest], ["34", delivery.templateVersion, candidate.digest]);
+        return delivery;
+      },
+      resolveManualStarted: async (_, pin) =>
+        pin.id === "35" && pin.version <= currentRelease ? publishedForm(pin.version) : undefined,
       resolveManual: async (_, pin) =>
-        pin.id === "35" && pin.version === 1
-          ? { definition: followupTemplate(), manifestDigest: "b".repeat(64) }
-          : undefined,
+        pin.id === "35" && pin.version === undefined ? publishedForm(currentRelease) : undefined,
     },
     recipients: async (_, ids) => {
       customerChecks++;
@@ -149,7 +194,6 @@ try {
     request("POST", "", {
       accountId: "14",
       templateId: "35",
-      templateVersion: 1,
       targetIds,
       requestId: randomUUID(),
       ...extra,
@@ -171,7 +215,10 @@ try {
     buttonId,
     recordRevision,
     requestId: randomUUID(),
-    values: { notes: { value: notes }, follow: { checked: false } },
+    values: {
+      [t.template.bindings[0].inputs.notes.split(".")[0]]: { value: notes },
+      follow: { checked: false },
+    },
   });
   const invoke = (scope, body) => management.followups.invoke(scope, body, Date.now() + 60000);
   const first = await publish(["31", "32", "33"]);
@@ -188,9 +235,11 @@ try {
   assert.deepEqual(await invoke(workbench, save), { receipt: "followup.saved", recordRevision: 1 });
   assert.equal(customerChecks - beforeWrite, 1, "每次写入在兑换前只进行一次实时客户核验");
   assert.equal((await invoke(workbench, save)).recordRevision, 1);
+  currentRelease = 2; // A already saved a draft. B has not started.
   const beforeRead = customerChecks;
   const again = await current(sidebar);
   assert.equal(again.executionId, a.executionId);
+  assert.equal(again.template.templateVersion, 1);
   assert.equal((await management.followups.read(sidebar, a.executionId, again)).notes, "初次保存");
   assert.equal(customerChecks - beforeRead, 1, "同一轮询只遍历一次企微客户");
   await assert.rejects(management.followups.read(sidebar, a.executionId, { ...again, targetLineId: "99" }), {
@@ -202,8 +251,13 @@ try {
   const final = input(await current(), "submit", 2, "  最终内容 ");
   assert.equal((await invoke(workbench, final)).receipt, "followup.submitted");
   assert.equal((await invoke(workbench, final)).recordRevision, 3);
+  incompatible = true;
+  await assert.rejects(current(), { code: "INCOMPATIBLE" });
+  incompatible = false;
   const b = await current();
   assert.equal(b.recipientRef, "ref32");
+  assert.equal(b.template.templateVersion, 2);
+  assert.equal(b.template.bindings[0].inputs.notes, "summary.value");
   const preview = () => request("GET", "/" + first.taskId + "/cancellation");
   const stale = await preview();
   assert.equal(stale.draftCount, 0);
@@ -226,6 +280,8 @@ try {
   await assert.rejects(invoke(workbench, input(b, "submit", 1, "迟到")), { code: "CONFLICT" });
   const detail = await request("GET", "/" + first.taskId);
   assert.equal(detail.stopReason, "cancelled");
+  assert(!("templateVersion" in detail));
+  assert.equal(detail.followupMode, "manual");
   assert.equal(detail.completedCount, 1);
   assert.equal(detail.targetCount, 3);
   assert.deepEqual(
@@ -324,7 +380,6 @@ try {
     tasks.publish(actor, {
       accountId: "14",
       templateId: "35",
-      templateVersion: 1,
       targetIds: ["61"],
       requestId: randomUUID(),
     }),
@@ -351,8 +406,76 @@ try {
     afterExpiry.todoId,
   ]);
   assert.equal(rows.length, 0);
+  customerAllowed = true;
+  const previousPath = "/" + afterExpiry.taskId;
+  await request("POST", previousPath + "/cancel", await request("GET", previousPath + "/cancellation"));
+  const auto = await publish(["31"], { templateId: "34", followupMode: "automatic" });
+  const before = await current();
+  assert.equal(before.enabled, false);
+  const notes = "【自动测试】工作台填写样例";
+  await assert.rejects(invoke(workbench, input(before, "submit", 0, notes)), { code: "FORBIDDEN" });
+  const deviceToken = randomBytes(32).toString("hex");
+  const header = "Bearer " + deviceToken;
+  const generation = createHash("sha256").update(deviceToken).digest("hex");
+  const observedAt = Date.now();
+  const sample = (value) => ({ generation, observedAt, value });
+  const binding = { accountId: "14", bindingVersion: 1 };
+  await database.db.insert(terminals).values({
+    tenantId: 10n,
+    terminalId: 13n,
+    generation,
+    sessionExpiresAt: observedAt + 900000,
+    sequence: 1,
+    lastSeenAt: observedAt,
+    celtVersion: "0.3.82",
+    capabilities: ["action.flow.v2", "wecom.send_message", "wecom.sidebar_draft.v2"],
+    runtimeObservation: sample({ state: "passed", reason: "none" }),
+    wecomLoginObservation: sample({ state: "signed_in" }),
+    accountObservation: sample({ ...binding, state: "signed_in" }),
+    verifiedAccount: { ...binding, generation, operationId: "933" },
+  });
+  const device = taskService(
+    database,
+    mud,
+    {
+      deviceSession: async () => (await database.readiness({ tenantId: "10", terminalIds: ["13"] }))[0],
+      currentRegistration: async () => ({
+        tenantId: "10",
+        terminalId: "13",
+        registered: true,
+        binding,
+        configuration: null,
+      }),
+    },
+    (v) => v === "0.3.82",
+    Date.now,
+    next,
+  );
+  const { lease } = await device.claim(header);
+  assert.equal(lease.taskId, auto.taskId);
+  assert.deepEqual(lease.bundle, bundle);
+  assert.equal(lease.template.actionId, "35");
+  const { taskId, todoId, executionId, attemptId, dispatchSeq, leaseToken } = lease;
+  const receipt = { taskId, todoId, executionId, attemptId, dispatchSeq, leaseToken };
+  assert.equal((await device.start(header, receipt)).accepted, true);
+  const active = await current();
+  assert.equal(active.enabled, true);
+  await assert.rejects(invoke(sidebar, input(active, "submit", 0, notes)), { code: "FORBIDDEN" });
+  await assert.rejects(invoke(workbench, input(active, "save", 0, notes)), { code: "FORBIDDEN" });
+  const complete = input(active, "submit", 0, notes);
+  // The desktop click may reach Stem before the browser issues its request.
+  await device.result(header, { ...receipt, outcome: "succeeded" });
+  assert.equal((await request("GET", "/" + auto.taskId)).completedCount, 0);
+  await invoke(workbench, complete);
+  await queue.deliver((id) => failed.push(id));
+  assert.deepEqual(failed, []);
+  const outcome = await request("GET", "/" + auto.taskId);
+  assert.equal(outcome.completedCount, 1);
+  assert.equal(outcome.items[0].followup.notes, notes);
+  assert.equal(outcome.items[0].followup.needsFollowUp, false);
+  assert.equal(await current(), undefined);
   console.log(
-    "Mint / Stem 双向 HTTP、授权、双端保存与提交、撤权、停止释放、核对封闭、回执丢失、到期和事件确认通过",
+    "Mint / Stem 签名自动跟进、人工互斥、换版、双向 HTTP、授权、双端保存与提交、撤权、停止释放、核对封闭、回执丢失、到期和事件确认通过",
   );
 } finally {
   await Promise.allSettled([mint.close(), stem?.close()]);

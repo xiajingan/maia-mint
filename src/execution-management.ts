@@ -2,8 +2,8 @@ import { and, desc, eq, inArray, lt, isNull, or, gt } from "drizzle-orm";
 import { tasks, todos, lines, policies } from "./followup-tables.js";
 import { lockTask } from "./followup-lifecycle.js";
 import { createFollowups } from "./followups.js";
-import { ManualTemplate } from "./followup-contracts.js";
-export { ManualTemplate } from "./followup-contracts.js";
+import { FollowupTemplate } from "./followup-contracts.js";
+export { FollowupTemplate } from "./followup-contracts.js";
 import type { drizzle } from "drizzle-orm/mysql2";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
@@ -59,7 +59,7 @@ const Snapshot = Type.Union([
   Type.Object(
     {
       ...common,
-      template: ManualTemplate,
+      template: FollowupTemplate,
       expiresAt: Type.Optional(Type.Integer({ minimum: 1 })),
       targets: Type.Array(Type.Object(target, strict), limits),
     },
@@ -96,7 +96,7 @@ export const CreateTaskSchema = Type.Object(
   {
     accountId: id,
     templateId: id,
-    templateVersion: version,
+    followupMode: Type.Optional(Type.Union([Type.Literal("manual"), Type.Literal("automatic")])),
     targetIds: Type.Array(id, { minItems: 1, maxItems: 32, uniqueItems: true }),
     text: Type.Optional(Type.String({ minLength: 1, maxLength: 1000 })),
     expiresAt: Type.Optional(Type.Integer({ minimum: 1, maximum: 8640000000000000 })),
@@ -145,6 +145,31 @@ export interface ManagementDeps {
   assets: AutomationAssets;
   recipients: ReturnType<typeof createRecipientSnapshot>;
 }
+// Resolve at task creation for validation and at the head of the queue for admission.
+// Never accept a release selector from a task creator.
+export async function latestTemplate(
+  assets: AutomationAssets,
+  actor: Subject,
+  templateId: string,
+  mode?: "manual" | "automatic",
+): Promise<Registration["template"]> {
+  const delivery = mode === "manual" ? undefined : await assets.resolve(actor, templateId);
+  const resolved = delivery ?? (await assets.resolveManual(actor, { id: templateId }));
+  if (!resolved) throw new MudError("INCOMPATIBLE");
+  const { definition, templateVersion, manifestDigest } = resolved;
+  validateTemplate(definition, false);
+  const { name, components, purpose, bindings, completion } = definition;
+  const base = { templateId, templateVersion, manifestDigest, name, components };
+  if (mode) {
+    if (purpose !== "customer_followup" || !bindings || !completion) throw new MudError("INCOMPATIBLE");
+    const form = { ...base, purpose, bindings, completion };
+    if (mode === "manual") return { ...form, mode };
+    if (definition.mode !== "automatic" || !delivery) throw new MudError("INCOMPATIBLE");
+    return { ...form, mode, actionId: delivery.actionId, actionVersion: delivery.actionVersion };
+  }
+  if (purpose || !delivery) throw new MudError("INCOMPATIBLE");
+  return { ...base, actionId: delivery.actionId, actionVersion: delivery.actionVersion };
+}
 export function createManagement(d: ManagementDeps) {
   const { db, records, next, stem, assets } = d;
   const open = (r: typeof todos.$inferSelect) =>
@@ -181,7 +206,11 @@ export function createManagement(d: ManagementDeps) {
     input: Input,
     scope: Parameters<typeof d.recipients>[0] & { channelAppId: string },
   ) {
-    const { templateId, templateVersion, accountId, text, targetIds, requestId } = input;
+    const { templateId, accountId, text, targetIds, requestId } = input;
+    const followup = text === undefined;
+    const mode = followup ? (input.followupMode ?? "manual") : undefined;
+    if (!followup && (input.followupMode || input.expiresAt !== undefined))
+      throw new MudError("INVALID_INPUT");
     if (
       (text !== undefined && !text.trim()) ||
       accountId !== scope.accountId ||
@@ -193,7 +222,7 @@ export function createManagement(d: ManagementDeps) {
     const requestDigest = digest(
       JSON.stringify([
         templateId,
-        templateVersion,
+        mode,
         accountId,
         text,
         targetIds,
@@ -212,46 +241,12 @@ export function createManagement(d: ManagementDeps) {
     }
     let row = await existing();
     if (!row) {
-      const manual = text === undefined;
-      if (!manual && input.expiresAt !== undefined) throw new MudError("INVALID_INPUT");
-      let template: Registration["template"];
-      if (manual) {
-        const resolved = await assets.resolveManual(actor, { id: templateId, version: templateVersion });
-        if (!resolved) throw new MudError("INVALID_INPUT");
-        const { definition, manifestDigest } = resolved;
-        validateTemplate(definition, false);
-        const { name, purpose, mode, bindings, completion, components } = definition;
-        if (!purpose || !mode || !bindings || !completion || definition.mainAction)
-          throw new MudError("INCOMPATIBLE");
-        template = {
-          templateId,
-          templateVersion,
-          name,
-          purpose,
-          mode,
-          bindings,
-          completion,
-          components,
-          manifestDigest,
-        };
-      } else {
-        const a = await assets.resolve(actor, templateId, templateVersion);
-        validateTemplate(a.definition, false);
-        template = {
-          templateId,
-          templateVersion,
-          name: a.name,
-          actionId: a.actionId,
-          actionVersion: a.actionVersion,
-          manifestDigest: a.manifestDigest,
-          components: a.definition.components,
-        };
-      }
+      const template = await latestTemplate(assets, actor, templateId, mode);
       const recipients = await d.recipients(scope, targetIds);
       const taskId = await next(),
         todoId = await next();
       const targets = await Promise.all(
-        recipients.map(async (r) => ({ ...r, targetLineId: await next(), ...(!manual && { text }) })),
+        recipients.map(async (r) => ({ ...r, targetLineId: await next(), ...(!followup && { text }) })),
       );
       const snapshot = {
         ...scope,
@@ -274,48 +269,42 @@ export function createManagement(d: ManagementDeps) {
       };
       try {
         await db.transaction(async (tx) => {
-          await tx
-            .insert(tasks)
-            .values({
-              taskId: todo.taskId,
-              tenantId: BigInt(actor.tenantId),
-              ownerId: BigInt(actor.userId),
-              requestId,
-              requestDigest,
-              createdAt: BigInt(Date.now()),
-            });
+          await tx.insert(tasks).values({
+            taskId: todo.taskId,
+            tenantId: BigInt(actor.tenantId),
+            ownerId: BigInt(actor.userId),
+            requestId,
+            requestDigest,
+            createdAt: BigInt(Date.now()),
+          });
           await tx.insert(todos).values(todo);
-          if (manual) {
+          if (followup) {
             if (input.expiresAt !== undefined && input.expiresAt <= Date.now())
               throw new MudError("INVALID_INPUT");
-            await tx
-              .insert(policies)
-              .values({
-                taskId: todo.taskId,
-                todoId: todo.todoId,
-                tenantId: BigInt(actor.tenantId),
-                ownerId: BigInt(actor.userId),
-                targetCount: targets.length,
-                submittedCount: 0,
-                revision: 0,
-                finished: false,
-                stopPending: false,
-                retryAt: 0n,
-                expiresAt: input.expiresAt === undefined ? null : BigInt(input.expiresAt),
-              });
+            await tx.insert(policies).values({
+              taskId: todo.taskId,
+              todoId: todo.todoId,
+              tenantId: BigInt(actor.tenantId),
+              ownerId: BigInt(actor.userId),
+              targetCount: targets.length,
+              submittedCount: 0,
+              revision: 0,
+              finished: false,
+              stopPending: false,
+              retryAt: 0n,
+              expiresAt: input.expiresAt === undefined ? null : BigInt(input.expiresAt),
+            });
           }
-          await tx
-            .insert(lines)
-            .values(
-              targets.map((t) => ({
-                lineId: BigInt(t.targetLineId),
-                todoId: todo.todoId,
-                completed: false,
-                sendStatus: "unknown",
-                handoffVersion: 0,
-                sendVersion: 0,
-              })),
-            );
+          await tx.insert(lines).values(
+            targets.map((t) => ({
+              lineId: BigInt(t.targetLineId),
+              todoId: todo.todoId,
+              completed: false,
+              sendStatus: "unknown",
+              handoffVersion: 0,
+              sendVersion: 0,
+            })),
+          );
         });
         row = todo;
       } catch (error) {
@@ -426,7 +415,7 @@ export function createManagement(d: ManagementDeps) {
           taskId: s.taskId,
           accountId: s.accountId,
           templateId: s.template.templateId,
-          templateVersion: s.template.templateVersion,
+          ...("purpose" in s.template && { followupMode: s.template.mode }),
           templateName: s.template.name,
           createdAt: new Date(Number(createdAt)).toISOString(),
           ...(state && {

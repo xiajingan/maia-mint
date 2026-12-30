@@ -39,7 +39,6 @@ const input = (executionId, buttonId, recordRevision, notes) => ({
 });
 const task = () => ({
   templateId: "35",
-  templateVersion: 1,
   accountId: "14",
   requestId: randomUUID(),
   targetIds: ["31", "32", "33"],
@@ -55,6 +54,9 @@ function fixture(pool) {
     cipher: createSecretCipher(new Map([["test", randomBytes(32)]])),
   });
   const manifestDigest = "b".repeat(64);
+  const {components,bindings,completion,name,purpose}=followupTemplate();
+  const template = {components,bindings,completion,name,purpose,mode:"manual",templateId:"35",templateVersion:1,manifestDigest};
+  const resolve=async()=>({definition:followupTemplate(),templateVersion:1,manifestDigest});
   const targets = new Map(),
     grants = new Map(),
     requests = new Map(),
@@ -77,7 +79,7 @@ function fixture(pool) {
         const prior = requests.get(b.requestId);
         if (prior) {
           if (grants.get(prior).requestDigest !== b.requestDigest) throw new MudError("CONFLICT");
-          return { invocationId: prior, state: "settled" };
+          return { template, invocationId: prior, state: "settled" };
         }
         const invocationId = randomUUID();
         const { sessionExpiresAt, ...rest } = b;
@@ -95,7 +97,7 @@ function fixture(pool) {
           operation: { id: "mint.followup." + b.buttonId, version: 1 },
         });
         requests.set(b.requestId, invocationId);
-        return { invocationId, state: "issued", token: "x".repeat(43) };
+        return { template, invocationId, state: "issued", token: "x".repeat(43) };
       }
       if (op === "redeem") {
         expect(b.audience).toBe("maia-mint");
@@ -120,7 +122,7 @@ function fixture(pool) {
       records,
       next,
       stem,
-      assets: { resolveManual: async () => ({ definition: followupTemplate(), manifestDigest }) },
+      assets: { resolveManual:resolve,resolveManualStarted:resolve },
       recipients: async (_, ids) =>
         ids.map((targetId) => ({ targetId, name: "客户" + targetId, recipientRef: "ref" + targetId })),
     });

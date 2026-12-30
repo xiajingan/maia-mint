@@ -14,7 +14,6 @@ test("创建和取消只接收业务输入，预览与详情不泄露草稿或�
     taskId: "70",
     accountId: "20",
     templateId: "30",
-    templateVersion: 1,
     templateName: "跟进",
     purpose: "customer_followup",
     createdAt: new Date().toISOString(),
@@ -57,12 +56,12 @@ test("创建和取消只接收业务输入，预览与详情不泄露草稿或�
     const input = {
       accountId: "20",
       templateId: "30",
-      templateVersion: 1,
       targetIds: ["31"],
       requestId: randomUUID(),
       expiresAt: Date.now() + 60000,
     };
     for (const extra of [
+      { templateVersion:1 },
       { expiresAt: "123" },
       { expiresAt: 0 },
       { mode: "manual" },
