@@ -329,9 +329,9 @@ export function createManagement(d: ManagementDeps) {
         throw new MudError("CONFLICT");
       if (e.fact === "progress") {
         if (r.line.executionId === null) throw new MudError("CONFLICT");
-        if (!r.line.completed && !manual?.stopReason) {
-          const policy = manual ? await lockTask(tx,manual.todoId) : undefined;
-          if (!policy?.stopReason) await recordProgress(tx,e,policy);
+        if (!r.line.completed) {
+          const policy = manual && !manual.finished ? await lockTask(tx, manual.todoId) : manual;
+          await recordProgress(tx, e, policy);
         }
         return {eventId:e.eventId};
       }

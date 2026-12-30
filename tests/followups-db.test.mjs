@@ -293,17 +293,26 @@ test.runIf(port > 0)(
       await expect(f.invoke(page, input(c, "submit", 0, "迟到"), session())).rejects.toMatchObject({
         code: "CONFLICT",
       });
-      await m.receive(event(b, 3, "failed", "before_submit"));
+      const cancelled = (await m.list(actor, undefined, t.taskId)).items[0];
+      const failedBeforeStop = (id, time) => ({
+        ...event(id, 3, "failed", "before_submit"), occurredAt:new Date(time).toISOString(),
+      });
+      await m.receive(failedBeforeStop(b, cancelled.stoppedAt + 1));
+      await m.receive(failedBeforeStop(c, cancelled.stoppedAt - 1));
+      await m.receive(failedBeforeStop(c, cancelled.stoppedAt - 1));
+      await m.receive(failedBeforeStop(a, cancelled.stoppedAt - 1));
       const detail = (await m.list(actor, undefined, t.taskId)).items[0];
       expect(detail).toMatchObject({
         completedCount: 1,
         targetCount: 3,
         status: "partial_success",
         stopReason: "cancelled",
+        stoppedAt: cancelled.stoppedAt,
+        failedCount: 1,
         items: [
           { status: "completed", followup: { notes: "正式内容", needsFollowUp: false } },
           { status: "cancelled" },
-          { status: "cancelled" },
+          { status: "failed", reason: "before_submit" },
         ],
       });
       expect(JSON.stringify(detail)).not.toContain("待清理文本");
@@ -319,7 +328,7 @@ test.runIf(port > 0)(
       expect(race.find((x) => x.status === "rejected").reason).toMatchObject({ code: "CONFLICT" });
       const expiresAt = Date.now() + 60000;
       const exp = await m.publish(actor, { ...task(), expiresAt }, account);
-      const [e, g] = ids(exp.todoId);
+      const [e, g, h] = ids(exp.todoId);
       await f.invoke(page, input(e, "submit", 0, "保留到期前记录"), session());
       await f.invoke(page, input(g, "save", 0, "到期清除"), session());
       const atDeadline = vi.spyOn(Date, "now").mockReturnValue(expiresAt);
@@ -331,7 +340,17 @@ test.runIf(port > 0)(
       expect(await f.cancel(actor, exp.taskId, { revision: 0, draftCount: 0 })).toEqual({
         status: "expired",
       });
+      await m.receive(failedBeforeStop(e, expiresAt-1));
+      await m.receive(failedBeforeStop(g, expiresAt));
+      await m.receive(failedBeforeStop(h, expiresAt-1));
+      await m.receive({...event(g,4,"running"),occurredAt:new Date(expiresAt-1).toISOString()});
       expect((await m.list(actor, undefined, exp.taskId)).items[0]).toMatchObject({
+        failedCount:1,
+        items:[
+          { status:"completed", followup:{notes:"保留到期前记录"} },
+          { status:"expired" },
+          { status:"failed", reason:"before_submit" },
+        ],
         stopReason: "expired",
         completedCount: 1,
         stoppedAt: expiresAt,

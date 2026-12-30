@@ -503,9 +503,9 @@ try {
   // before Mint consumes A's outbox, and only the actual H5 receipt completes B.
   const pair = await publish(["31","32"], {templateId:"34",followupMode:"automatic"});
   const pairDetail = () => request("GET","/"+pair.taskId);
-  const startNext = async () => {
+  const startNext = async (task = pair) => {
     const { lease } = await device.claim(header);
-    assert.equal(lease.taskId,pair.taskId);
+    assert.equal(lease.taskId,task.taskId);
     const {taskId,todoId,executionId,attemptId,dispatchSeq,leaseToken} = lease;
     const id = {taskId,todoId,executionId,attemptId,dispatchSeq,leaseToken};
     assert.equal((await device.start(header,id)).accepted,true);
@@ -538,6 +538,25 @@ try {
   assert.equal(partialSuccess.failedCount,1);
   assert.deepEqual(partialSuccess.items.map(x => x.status),["failed","completed"]);
   assert.equal((await mint.inject({ method:"GET", url:taskPath+"/"+pair.taskId+"/cancellation" })).statusCode,409);
+  assert.equal((await device.claim(header)).lease,null);
+  // Keep progress in the Stem outbox until cancellation is committed in Mint.
+  const delayed = await publish(["31","32"], { templateId:"34", followupMode:"automatic" });
+  const delayedAttempt = await startNext(delayed);
+  await device.result(header, {...delayedAttempt, outcome:"failed", steps:[]});
+  const delayedPath = "/" + delayed.taskId;
+  const impact = await request("GET", delayedPath + "/cancellation");
+  await request("POST", delayedPath + "/cancel", impact);
+  const stoppedBeforeReceipt = await request("GET", delayedPath);
+  assert.equal(stoppedBeforeReceipt.status,"cancelled");
+  assert.equal(stoppedBeforeReceipt.failedCount,0);
+  await queue.deliver(id => failed.push(id));
+  assert.deepEqual(failed, []);
+  const enriched = await request("GET", delayedPath);
+  assert.equal(enriched.status,"cancelled");
+  assert.equal(enriched.stoppedAt,stoppedBeforeReceipt.stoppedAt);
+  assert.equal(enriched.failedCount,1);
+  assert.deepEqual(enriched.items.map(x => x.status),["failed","cancelled"]);
+  assert.equal(enriched.items[0].reason,"before_steps");
   assert.equal((await device.claim(header)).lease,null);
   for (const [release, expected] of [[3, "提交并完成"], [4, "下周跟进"]]) {
     currentRelease = release;

@@ -98,6 +98,18 @@ export async function failedTargets(tx: Tx, policy: Policy) {
 // The parent transaction locks the policy before the target. Registration and
 // authorization have already matched the task, tenant, line and execution.
 export async function recordProgress(tx: Tx, e: ProgressEvent, policy?: Policy) {
+  // Late delivery can refine a stopped target, never reopen the Todo. At the
+  // exact cutoff the stop wins, as it does in the submission transaction.
+  if (policy?.finished) {
+    const occurredAt = Date.parse(e.occurredAt);
+    if (
+      !policy.stopReason ||
+      policy.stoppedAt === null ||
+      e.status !== "failed" ||
+      !Number.isFinite(occurredAt) ||
+      BigInt(occurredAt) >= policy.stoppedAt
+    ) return;
+  }
   const lineId = BigInt(e.targetLineId);
   const [prior] = await tx.select().from(progressRows).where(eq(progressRows.lineId, lineId)).for("update");
   const row = {
@@ -124,10 +136,9 @@ export async function recordProgress(tx: Tx, e: ProgressEvent, policy?: Policy) 
       throw new MudError("CONFLICT");
     if (prior.revision >= row.revision || prior.status === "failed") return;
   }
-  if (policy?.finished) return;
   if (prior) await tx.update(progressRows).set(row).where(eq(progressRows.lineId, lineId));
   else await tx.insert(progressRows).values(row);
-  if (policy && row.status === "failed") {
+  if (policy && !policy.finished && row.status === "failed") {
     const failed = await failedTargets(tx, policy);
     await tx
       .update(policies)
