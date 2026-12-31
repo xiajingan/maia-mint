@@ -18,10 +18,11 @@ function fixture() {
   const binding = {
     accountId: "12",
     contactId: "22",
+    terminalId: "14",
     bindingVersion: 3,
     ownerUserId: "11",
   };
-  const target = { ...binding, instanceId: "15", terminalId: "14" };
+  const target = { ...binding, instanceId: "15" };
   const management = {
     publish: vi.fn(async () => ({ taskId: "200", todoId: "300" })),
     list: async () => ({ items: [] }),
@@ -110,11 +111,15 @@ test("选项只返回账号与游标，客户查询按当前绑定核对", async
     const options = (await app.inject(base + "/options")).json();
     expect(Object.keys(options).sort()).toEqual(["accounts", "nextCursor"]);
     expect(options.accounts).toHaveLength(32);
+    expect(options.accounts[0]).toMatchObject({ accountId: "12", hasTerminal: true });
     expect(options.nextCursor).toBe("43");
     const query = { accountId: "12", kind: "external", q: "客户" };
     expect((await post(query, "/recipients")).json().items[0].targetId).toBe(
       "201",
     );
+    binding.terminalId = "15";
+    expect((await post(input)).statusCode).toBe(404);
+    binding.terminalId = "14";
     binding.bindingVersion++;
     expect((await post(query, "/recipients")).statusCode).toBe(404);
     expect(searchRecipients).toHaveBeenCalledTimes(1);

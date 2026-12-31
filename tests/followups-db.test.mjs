@@ -6,7 +6,7 @@ import { test, expect, vi } from "vitest";
 import { createManagement } from "../src/mint/execution-management.js";
 import { createInstallRecords } from "../src/application/wecom-install-records.js";
 import { createSecretCipher } from "../src/infrastructure/wecom/secrets.js";
-import { followupTemplate } from "../src/mint/template-operations.js";
+import { followupTemplate, submission } from "../src/mint/template-operations.js";
 import { MudError } from "../src/domain/errors.js";
 
 const port = Number(process.env.MINT_TIDB_PORT);
@@ -27,8 +27,11 @@ const page = {
   instanceId: "12",
   bindingVersion: 1,
   pageId: "c".repeat(64),
-  host: "workbench",
+  host: "sidebar",
+  recipientRef: "ref31",
 };
+const pageB = { ...page, recipientRef: "ref32" };
+const pageC = { ...page, recipientRef: "ref33" };
 const input = (executionId, buttonId, recordRevision, notes) => ({
   executionId,
   buttonId,
@@ -54,9 +57,11 @@ function fixture(pool) {
     cipher: createSecretCipher(new Map([["test", randomBytes(32)]])),
   });
   const manifestDigest = "b".repeat(64);
-  const {components,bindings,completion,name,purpose}=followupTemplate();
+  const definition = { ...followupTemplate(), mainAction: null };
+  const {components,bindings,name,purpose}=definition;
+  const completion = submission(definition);
   const template = {components,bindings,completion,name,purpose,mode:"manual",templateId:"35",templateVersion:1,manifestDigest};
-  const resolve=async()=>({definition:followupTemplate(),templateVersion:1,manifestDigest});
+  const resolve=async(_, pin)=>pin.id === "35" ? {definition,templateVersion:1,manifestDigest} : undefined;
   const targets = new Map(),
     grants = new Map(),
     requests = new Map(),
@@ -89,6 +94,7 @@ function fixture(pool) {
           ...targets.get(b.executionId),
           invocationId,
           attemptId: "21",
+          executor: "manual",
           ownerUserId: "11",
           ownerWorkspaceId: "10",
           templateId: "35",
@@ -165,6 +171,13 @@ test.runIf(port > 0)(
         f = m.followups;
       const queue = await m.publish(actor, task(), account);
       const [firstId, middleId, lastId] = ids(queue.todoId);
+      const status = (executionId, taskId = queue.taskId) =>
+        m.taskStatus(actor, account.accountId, taskId, executionId);
+      expect(await status(firstId)).toBe("not_started");
+      for (const mismatch of [{ tenantId: "99" }, { userId: "99" }])
+        expect(await m.taskStatus({ ...actor, ...mismatch }, account.accountId, queue.taskId, firstId)).toBeUndefined();
+      expect(await m.taskStatus(actor, "99", queue.taskId, firstId)).toBeUndefined();
+      expect(await status("99")).toBeUndefined();
       const event = (executionId, version, status, reason) => ({
         ...targets.get(executionId), executionId, version, status, ...(reason && { reason }),
         eventId: randomUUID(), tenantId:"10", attemptId:"201", fact:"progress", occurredAt:new Date().toISOString(),
@@ -181,14 +194,17 @@ test.runIf(port > 0)(
       await m.receive(event(firstId, 4, "queued"));
       await expect(m.receive({...fail,reason:"rejected"})).rejects.toMatchObject({ code:"CONFLICT" });
       expect(await detailFor()).toMatchObject({status:"running",failedCount:1,reviewCount:0,
-        items:[{status:"failed",reason:"before_steps"},{status:"queued"},{status:"queued"}]});
+        items:[{status:"failed",reason:"before_steps"},{status:"not_started"},{status:"not_started"}]});
+      expect(await status(middleId)).toBe("running");
       await m.receive(event(middleId, 3, "review", "unconfirmed"));
       expect(await detailFor()).toMatchObject({status:"needs_attention",failedCount:1,reviewCount:1});
+      expect(await status(lastId)).toBe("needs_attention");
       await m.receive(event(middleId, 4, "failed", "rejected"));
       const preview = await f.preview(actor,queue.taskId);
-      await f.invoke(page,input(lastId,"submit",0,"第三项完成"),session());
+      await f.invoke(pageC,input(lastId,"submit",0,"第三项完成"),session());
       await m.receive(event(lastId, 4, "failed", "before_submit"));
       expect(await detailFor()).toMatchObject({status:"partial_success",failedCount:2,completedCount:1,reviewCount:0});
+      expect(await status(lastId)).toBe("partial_success");
       await expect(f.cancel(actor,queue.taskId,preview)).rejects.toMatchObject({code:"CONFLICT"});
       const closed = await m.publish(actor, { ...task(), targetIds:["31"] }, account);
       const closedId = ids(closed.todoId)[0];
@@ -199,8 +215,10 @@ test.runIf(port > 0)(
       await expect(f.preview(actor,closed.taskId)).rejects.toMatchObject({ code:"CONFLICT" });
       const chat = await m.publish(actor,{ ...task(),templateId:"25", targetIds:["31","32"], text:"一条消息" },account);
       const [x,y] = ids(chat.todoId);
+      expect(await status(x)).toBeUndefined();
       const chatDetail = async () => (await start().list(actor,undefined,chat.taskId)).items[0];
       await m.receive({...event(x,1,"failed"),fact:"handoff"});
+      expect(await status(y, chat.taskId)).toBe("running");
       await m.receive(event(x,2,"running"));
       await m.receive({...event(y,2,"sent"),fact:"send"});
       await m.receive(event(y,3,"review","unconfirmed"));
@@ -235,7 +253,7 @@ test.runIf(port > 0)(
       await expect(f.invoke(page, input(a, "submit", 1, "    "), session())).rejects.toMatchObject({
         code: "INVALID_INPUT",
       });
-      const sidebar = { ...page, host: "sidebar", recipientRef: "ref31" };
+      const sidebar = { ...page, pageId: "d".repeat(64) };
       expect(await f.read(sidebar, a)).toMatchObject({ notes: "草稿秘密", recordRevision: 1 });
       await expect(f.read({ ...sidebar, recipientRef: "ref33" }, a)).rejects.toMatchObject({
         code: "FORBIDDEN",
@@ -263,13 +281,13 @@ test.runIf(port > 0)(
       expect((await f.reconcile(submitted)).receipt).toBe("followup.submitted");
       const initial = await f.preview(actor, t.taskId);
       expect(initial.draftCount).toBe(0);
-      await f.invoke(page, input(b, "save", 0, "待清理文本"), session());
+      await f.invoke(pageB, input(b, "save", 0, "待清理文本"), session());
       await expect(f.cancel(actor, t.taskId, initial)).rejects.toMatchObject({ code: "CONFLICT" });
       await expect(f.preview({ ...actor, userId: "99" }, t.taskId)).rejects.toMatchObject({
         code: "NOT_FOUND",
       });
       opts.revoked = true;
-      await expect(f.read(page, b)).rejects.toMatchObject({ code: "FORBIDDEN" });
+      await expect(f.read(pageB, b)).rejects.toMatchObject({ code: "FORBIDDEN" });
       await expect(m.list(actor, undefined, t.taskId)).rejects.toMatchObject({ code: "FORBIDDEN" });
       opts.revoked = false;
       const second = await m.publish(actor, task(), account);
@@ -289,8 +307,8 @@ test.runIf(port > 0)(
       retry.mockRestore();
       expect(stopped.get(t.todoId)).toBe("cancelled");
       expect(await f.cancel(actor, t.taskId, impact)).toEqual({ status: "cancelled" });
-      await expect(f.read(page, b)).rejects.toMatchObject({ code: "CONFLICT" });
-      await expect(f.invoke(page, input(c, "submit", 0, "迟到"), session())).rejects.toMatchObject({
+      await expect(f.read(pageB, b)).rejects.toMatchObject({ code: "CONFLICT" });
+      await expect(f.invoke(pageC, input(c, "submit", 0, "迟到"), session())).rejects.toMatchObject({
         code: "CONFLICT",
       });
       const cancelled = (await m.list(actor, undefined, t.taskId)).items[0];
@@ -330,9 +348,10 @@ test.runIf(port > 0)(
       const exp = await m.publish(actor, { ...task(), expiresAt }, account);
       const [e, g, h] = ids(exp.todoId);
       await f.invoke(page, input(e, "submit", 0, "保留到期前记录"), session());
-      await f.invoke(page, input(g, "save", 0, "到期清除"), session());
+      await f.invoke(pageB, input(g, "save", 0, "到期清除"), session());
       const atDeadline = vi.spyOn(Date, "now").mockReturnValue(expiresAt);
-      await expect(f.invoke(page, input(g, "submit", 1, "到点"), session())).rejects.toMatchObject({
+      expect(await status(g, exp.taskId)).toBe("partial_success");
+      await expect(f.invoke(pageB, input(g, "submit", 1, "到点"), session())).rejects.toMatchObject({
         code: "CONFLICT",
       });
       await start().recover();

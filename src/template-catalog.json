@@ -1,6 +1,13 @@
 {
   "components": [
     {
+      "type": "info",
+      "name": "信息展示",
+      "environment": "wecom",
+      "description": "显示任务名称、任务状态、执行账号或当前客户。字段只读，不参与表单提交。",
+      "outputs": []
+    },
+    {
       "type": "contact",
       "name": "联系人",
       "environment": "wecom",

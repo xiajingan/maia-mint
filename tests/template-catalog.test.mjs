@@ -22,7 +22,7 @@ test("目录要求本空间使用权，Sage 与技能使用同一份无凭据契
     const response = await app.inject(base + "10");
     expect(response.json()).toEqual(catalog);
     expect(assertUse).toHaveBeenCalledTimes(2);
-    expect(catalog.components.map(c => c.type)).toEqual(["contact", "text", "input", "checkbox", "button"]);
+    expect(catalog.components.map(c => c.type)).toEqual(["info", "contact", "text", "input", "checkbox", "button"]);
     expect(catalog.operations.every(op => op.inputs.every(p => p.description.trim()))).toBe(true);
   } finally {
     await app.close();
@@ -32,18 +32,17 @@ test("目录要求本空间使用权，Sage 与技能使用同一份无凭据契
 function custom() {
   const template = followupTemplate();
   template.components.push(
-    { id: "contact", type: "contact", version: 1, label: "打开客户会话" },
     { id: "reply", type: "text", version: 1, label: "快捷回复", content: "下周联系" },
   );
   template.sidebarOrder = template.components.map(c => c.id).reverse();
   return template;
 }
 
-test("工作台和侧栏须为同一组件集合，绑定保留两个受控锚点", () => {
+test("工作台和侧栏独立选择组件，绑定保留两个受控锚点", () => {
   const t = custom();
   validateTemplate(t, false);
   expect(orderedComponents(t, true).map(c => c.id)).toEqual(t.sidebarOrder);
-  expect(orderedComponents(t, false)).toBe(t.components);
+  expect(orderedComponents(t, false)).toEqual([t.components[0]]);
   for (const order of [[], [...t.sidebarOrder, "ghost"], t.sidebarOrder.with(1, "ghost"), t.sidebarOrder.with(1, "reply")])
     expect(() => validateTemplate({ ...t, sidebarOrder: order }, false)).toThrow();
   const binding = defaultBindingTemplate();
@@ -51,14 +50,13 @@ test("工作台和侧栏须为同一组件集合，绑定保留两个受控锚�
   expect(() => validateTemplate({ ...t, components: t.components.map(c => ({...c, content:"x"})) }, false)).toThrow();
 });
 
-test.each([["reply.content","下周联系"], ["reply.label","快捷回复"], ["contact.label","打开客户会话"]])(
+test.each([["reply.content","下周联系"], ["reply.label","快捷回复"], ["contact.label","打开会话"]])(
   "人工静态映射 %s 由固定快照解析，客户端覆盖无效",
   (notes, expected) => {
     const t = custom();
     const mapping = { notes };
     t.bindings.forEach(b => { b.inputs = mapping; });
     expect(() => validateTemplate(t, false)).toThrow();
-    t.mode = "manual";
     t.mainAction = null;
     validateTemplate(t, false);
     expect(dynamicSources(mapping)).toEqual([]);
@@ -87,7 +85,7 @@ test("人工确认允许单按钮映射自身名称，运行时不要求额外�
   const submit = template.components.at(-1);
   submit.label = "已完成跟进";
   const source = { notes:"submit.label" };
-  const t = { ...template, mode:"manual", mainAction:null, components:[submit],
+  const t = { ...template, mainAction:null, components:[template.components[0], submit],
     bindings:[{ ...template.bindings.at(-1), inputs:source }] };
   validateTemplate(t, false);
   expect(mapFollowup(source, {}, true, t.components)).toEqual({ notes:submit.label, needsFollowUp:false });

@@ -7,6 +7,7 @@ export const ExecutionComponentSchema = Type.Object(
   {
     id: Type.String({ pattern: "^[a-zA-Z][a-zA-Z0-9_-]{0,47}$" }),
     type: Type.Union([
+      Type.Literal("info"),
       Type.Literal("contact"),
       Type.Literal("text"),
       Type.Literal("input"),
@@ -15,6 +16,10 @@ export const ExecutionComponentSchema = Type.Object(
     ]),
     version: Type.Literal(1),
     label: name,
+    field: Type.Optional(Type.Union([
+      Type.Literal("task_name"), Type.Literal("task_status"),
+      Type.Literal("account"), Type.Literal("customer"),
+    ])),
     content: Type.Optional(Type.String({ minLength: 1, maxLength: 1000 })),
     required: Type.Optional(Type.Boolean()),
     placeholder: Type.Optional(name),
@@ -54,14 +59,7 @@ export const ExecutionTemplateDefinitionSchema = Type.Object(
     name,
     environment: Type.Literal("wecom"),
     purpose: Type.Optional(Type.Literal("customer_followup")),
-    mode: Type.Optional(Type.Union([Type.Literal("manual"),Type.Literal("automatic")])),
     bindings: Type.Optional(Type.Array(FormBindingSchema, { maxItems: 12 })),
-    completion: Type.Optional(
-      Type.Object(
-        { button: buttonId, receipt: Type.Literal("followup.submitted") },
-        strict,
-      ),
-    ),
     mainAction: Type.Union([Type.Object({ id, version }, strict), Type.Null()]),
     workbenchOrder: Type.Optional(Type.Array(buttonId, { uniqueItems: true, maxItems: 12 })),
     sidebarOrder: Type.Optional(Type.Array(buttonId, { uniqueItems: true, maxItems: 12 })),

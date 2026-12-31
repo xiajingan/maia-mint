@@ -3,7 +3,7 @@ import { and, desc, eq, inArray, lt, isNull, or, gt } from "drizzle-orm";
 import { tasks, todos, lines, policies } from "./followup-tables.js";
 import { ExecutionEvent, progressRows, recordProgress, summarize } from "./execution-progress.js";
 export { ExecutionEvent } from "./execution-progress.js";
-import { lockTask } from "./followup-lifecycle.js";
+import { due, lockTask, type Policy } from "./followup-lifecycle.js";
 import { createFollowups } from "./followups.js";
 import { FollowupTemplate } from "./followup-contracts.js";
 export { FollowupTemplate } from "./followup-contracts.js";
@@ -12,6 +12,7 @@ import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { ExecutionComponentSchema, ExecutionTemplateDefinitionSchema } from "./template-definition.js";
 import { validateTemplate } from "./execution-template.js";
+import { submission } from "./template-operations.js";
 import { MudError } from "../domain/errors.js";
 import { IdSchema as id } from "../contracts/ids.js";
 import type { Subject } from "../contracts/index.js";
@@ -21,17 +22,19 @@ import type { AutomationAssets } from "../application/automation-assets.js";
 import type { createRecipientSnapshot } from "../application/bound-customer.js";
 const name = Type.String({ minLength: 1, maxLength: 191 }),
   version = Type.Integer({ minimum: 1 });
-export const Template = Type.Object({
+const chatTemplate = {
   templateId: id,
   templateVersion: version,
   name,
-  actionId: id,
-  actionVersion: version,
   manifestDigest: Type.String({ minLength: 32, maxLength: 128 }),
   workbenchOrder: ExecutionTemplateDefinitionSchema.properties.workbenchOrder,
   sidebarOrder: ExecutionTemplateDefinitionSchema.properties.sidebarOrder,
   components: Type.Array(ExecutionComponentSchema, { minItems: 2, maxItems: 12 }),
-});
+};
+export const Template = Type.Union([
+  Type.Object({ ...chatTemplate, actionId: id, actionVersion: version }, { additionalProperties: false }),
+  Type.Object({ ...chatTemplate, mode: Type.Literal("manual") }, { additionalProperties: false }),
+]);
 const common = {
   tenantId: id,
   terminalId: Type.Union([id, Type.Null()]),
@@ -118,6 +121,19 @@ export function project(
 export function handoffStatus(row: { completed: boolean; handoffVersion: number }) {
   return row.completed ? "completed" : row.handoffVersion > 0 ? "failed" : "not_started";
 }
+function targetStatus(
+  line: Parameters<typeof handoffStatus>[0],
+  progress: (typeof progressRows.$inferSelect)["status"] | null | undefined,
+  stop?: Policy["stopReason"],
+) {
+  if (line.completed) return "completed";
+  if (handoffStatus(line) === "failed" || progress === "failed") return "failed";
+  return stop ?? (progress === "queued" ? "not_started" : progress ?? "not_started");
+}
+const progressFor = (actor: Subject) => and(
+  eq(progressRows.tenantId, BigInt(actor.tenantId)), eq(progressRows.todoId, lines.todoId),
+  eq(progressRows.lineId, lines.lineId), eq(progressRows.executionId, lines.executionId),
+);
 const owned = ({ tenantId, userId }: Subject) =>
   and(eq(tasks.tenantId, BigInt(tenantId)), eq(tasks.ownerId, BigInt(userId)));
 const purpose = (todoId: bigint) => "mint:todo:" + todoId;
@@ -146,25 +162,30 @@ export async function latestTemplate(
   assets: AutomationAssets,
   actor: Subject,
   templateId: string,
-  mode?: "manual" | "automatic",
+  followup: boolean,
+  executor: "manual" | "select",
 ): Promise<Registration["template"]> {
-  const delivery = mode === "manual" ? undefined : await assets.resolve(actor, templateId);
-  const resolved = delivery ?? (await assets.resolveManual(actor, { id: templateId }));
+  const publication = await assets.resolveManual(actor, { id: templateId });
+  const manual = executor === "manual" || publication?.definition.mainAction === null;
+  const delivery = manual ? undefined : await assets.resolve(actor, templateId);
+  const resolved = manual ? publication : delivery;
   if (!resolved) throw new MudError("INCOMPATIBLE");
   const { definition, templateVersion, manifestDigest } = resolved;
   validateTemplate(definition, false);
-  const { name, components, purpose, bindings, completion } = definition;
+  const { name, components, purpose, bindings } = definition;
   const base = { templateId, templateVersion, manifestDigest, name, components,
     ...(definition.workbenchOrder && { workbenchOrder: definition.workbenchOrder }),
     ...(definition.sidebarOrder && { sidebarOrder: definition.sidebarOrder }) };
-  if (mode) {
-    if (purpose !== "customer_followup" || !bindings || !completion) throw new MudError("INCOMPATIBLE");
-    const form = { ...base, purpose, bindings, completion };
-    if (mode === "manual") return { ...form, mode };
-    if (definition.mode !== "automatic" || !delivery) throw new MudError("INCOMPATIBLE");
-    return { ...form, mode, actionId: delivery.actionId, actionVersion: delivery.actionVersion };
+  if (followup) {
+    if (purpose !== "customer_followup" || !bindings) throw new MudError("INCOMPATIBLE");
+    const form = { ...base, purpose, bindings, completion: submission(definition) };
+    if (manual) return { ...form, mode: "manual" };
+    if (!definition.mainAction || !delivery) throw new MudError("INCOMPATIBLE");
+    return { ...form, mode: "automatic", actionId: delivery.actionId, actionVersion: delivery.actionVersion };
   }
-  if (purpose || !delivery) throw new MudError("INCOMPATIBLE");
+  if (purpose) throw new MudError("INCOMPATIBLE");
+  if (manual) return { ...base, mode: "manual" };
+  if (!definition.mainAction || !delivery) throw new MudError("INCOMPATIBLE");
   return { ...base, actionId: delivery.actionId, actionVersion: delivery.actionVersion };
 }
 export function createManagement(d: ManagementDeps) {
@@ -205,9 +226,6 @@ export function createManagement(d: ManagementDeps) {
   ) {
     const { templateId, accountId, text, targetIds, requestId } = input;
     const followup = text === undefined;
-    const manual = followup && (!scope.terminalId ||
-      (await assets.resolveManual(actor, { id: templateId }))?.definition.mode === "manual");
-    const mode = followup ? (manual ? "manual" : "automatic") : undefined;
     if (!followup && input.expiresAt !== undefined)
       throw new MudError("INVALID_INPUT");
     if (
@@ -217,10 +235,12 @@ export function createManagement(d: ManagementDeps) {
       scope.tenantId !== actor.tenantId
     )
       throw new MudError("INVALID_INPUT");
-    const requestDigest = digest(
+    // Preserve the historical digest format. A retry must use its original
+    // executor even after a different main action is published.
+    const fingerprint = (template: Registration["template"]) => digest(
       JSON.stringify([
         templateId,
-        mode,
+        "purpose" in template ? template.mode : undefined,
         accountId,
         text,
         targetIds,
@@ -234,12 +254,13 @@ export function createManagement(d: ManagementDeps) {
         .innerJoin(todos, eq(tasks.taskId, todos.taskId))
         .where(and(owned(actor), eq(tasks.requestId, requestId)))
         .limit(1);
-      if (row && row.hash !== requestDigest) throw new MudError("CONFLICT");
+      if (row && row.hash !== fingerprint((await open(row.todo)).template)) throw new MudError("CONFLICT");
       return row?.todo;
     }
     let row = await existing();
     if (!row) {
-      const template = await latestTemplate(assets, actor, templateId, mode);
+      const template = await latestTemplate(assets, actor, templateId, followup, scope.terminalId ? "select" : "manual");
+      const requestDigest = fingerprint(template);
       const recipients = await d.recipients(scope, targetIds);
       const taskId = await next(),
         todoId = await next();
@@ -371,6 +392,27 @@ export function createManagement(d: ManagementDeps) {
       return { eventId: e.eventId };
     });
   }
+  // H5 只读取当前账号的进度，不加载任务快照、客户内容或终端信息。
+  async function taskStatus(actor: Subject, accountId: string, taskId: string, executionId: string) {
+    const rows = await db.select({
+      executionId: lines.executionId, completed: lines.completed, handoffVersion: lines.handoffVersion,
+      progress: progressRows.status, stopReason: policies.stopReason,
+      expiresAt: policies.expiresAt, finished: policies.finished,
+    }).from(tasks)
+      .innerJoin(todos, eq(tasks.taskId, todos.taskId))
+      .innerJoin(lines, eq(lines.todoId, todos.todoId))
+      .leftJoin(progressRows, progressFor(actor))
+      .leftJoin(policies, and(eq(policies.todoId, todos.todoId), eq(policies.taskId, tasks.taskId)))
+      .where(and(owned(actor), eq(tasks.taskId, BigInt(taskId)), eq(todos.accountId, BigInt(accountId))))
+      .limit(limits.maxItems + 1);
+    const id = BigInt(executionId);
+    const current = rows.find(row => row.executionId === id);
+    if (!current || rows.length > limits.maxItems) return;
+    const stop = current.stopReason ?? (current.finished === false && due({
+      finished: current.finished, expiresAt: current.expiresAt,
+    }) ? "expired" : null);
+    return summarize(rows.map(row => ({ status: targetStatus(row, row.progress, stop) })), stop).status;
+  }
   async function list(actor: Subject, cursor?: string, taskId?: string) {
     const rows = await db
       .select({ createdAt: tasks.createdAt, todo: todos })
@@ -393,10 +435,7 @@ export function createManagement(d: ManagementDeps) {
       ? await db
           .select({line:lines, progress:progressRows})
           .from(lines)
-          .leftJoin(progressRows,and(
-            eq(progressRows.tenantId,BigInt(actor.tenantId)),eq(progressRows.todoId,lines.todoId),
-            eq(progressRows.lineId,lines.lineId),eq(progressRows.executionId,lines.executionId),
-          ))
+          .leftJoin(progressRows, progressFor(actor))
           .where(
             inArray(
               lines.todoId,
@@ -416,9 +455,7 @@ export function createManagement(d: ManagementDeps) {
           if (!fact) throw new MudError("UNAVAILABLE");
           const {line,progress} = fact;
           const followup = records?.get(targetLineId);
-          const status = line.completed || followup ? "completed"
-            : handoffStatus(line) === "failed" || progress?.status === "failed" ? "failed"
-            : state?.stopReason ?? (progress?.status === "queued" ? undefined : progress?.status) ?? "not_started";
+          const status = followup ? "completed" : targetStatus(line, progress?.status, state?.stopReason);
           return {
             name, targetId, status,
             ...(progress?.reason && progress.status === status && { reason:progress.reason }),
@@ -427,7 +464,7 @@ export function createManagement(d: ManagementDeps) {
           };
         });
         const label = names.find(n => String(n.accountId) === s.accountId);
-        const offline = taskId && label?.terminalId && String(label.terminalId) === s.terminalId &&
+        const offline = taskId && "actionId" in s.template && label?.terminalId && String(label.terminalId) === s.terminalId &&
           results.some(item => item.status === "not_started") &&
           await d.stem.binding.context({tenantId: actor.tenantId, terminalId: s.terminalId})
             .then(result => result.connection === "offline", () => false);
@@ -489,6 +526,6 @@ export function createManagement(d: ManagementDeps) {
       });
     await Promise.all([followups.recover(), registering]);
   }
-  return { publish, receive, list, recover, assets, recipients: d.recipients, followups };
+  return { publish, receive, list, taskStatus, recover, assets, recipients: d.recipients, followups };
 }
 export type Management = ReturnType<typeof createManagement>;

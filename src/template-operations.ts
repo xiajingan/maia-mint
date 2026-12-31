@@ -47,7 +47,7 @@ function sourceType(components: Map<string, Component>, ref: string) {
   return catalog.components.find(c => c.type === part.type)?.outputs.find(o => o.key === key)?.type;
 }
 export function validateForm(def: Definition, draft: boolean) {
-  if (def.mode !== (def.mainAction ? "automatic" : "manual")) incompatible();
+  const executor = def.mainAction ? "automatic" : "manual";
   const components = new Map(def.components.map((c) => [c.id, c]));
   for (const c of def.components) {
     if (
@@ -83,14 +83,22 @@ export function validateForm(def: Definition, draft: boolean) {
     }
     if (op.eligibleForCompletion) {
       ends++;
-      if (!op.modes.includes(def.mode) || def.completion?.button !== b.button || def.completion.receipt !== op.receipt)
+      if (!op.modes.includes(executor) || op.receipt !== "followup.submitted")
         incompatible();
       // Celt has a real input target and a declared, unchecked follow-up flag.
-      if (def.mode === "automatic" && (!b.inputs.notes.endsWith(".value") || !b.inputs.needsFollowUp))
+      if (def.mainAction && (!b.inputs.notes.endsWith(".value") || !b.inputs.needsFollowUp))
         incompatible();
     }
   }
   if (ends !== 1) incompatible();
+}
+// The registered write contract decides which receipt advances the target.
+// A template editor cannot designate a save or an arbitrary button as final.
+export function submission(def: Pick<Definition, "bindings">) {
+  const entries = def.bindings?.filter(b => catalog.operations.some(op =>
+    op.id === b.operation.id && op.eligibleForCompletion && op.receipt === "followup.submitted"));
+  if (entries?.length !== 1) incompatible();
+  return { button: entries[0]!.button, receipt: "followup.submitted" as const };
 }
 function field(values: Record<string, unknown>, ref: string) {
   const [id, key] = ref.split(".");
@@ -133,7 +141,6 @@ export function followupTemplate(): Definition {
     mainAction: { id: "35", version: 1 },
     workbenchOrder: ["contact"],
     purpose: "customer_followup",
-    mode: "automatic",
     components: [
       { id: "contact", type: "contact", version: 1, label: "打开会话" },
       {
@@ -172,6 +179,5 @@ export function followupTemplate(): Definition {
         inputs: { notes: "notes.value", needsFollowUp: "follow.checked" },
       },
     ],
-    completion: { button: "submit", receipt: "followup.submitted" },
   };
 }

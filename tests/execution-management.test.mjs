@@ -13,7 +13,7 @@ test("发送与交接可乱序，重放不回退，不把 Enter 当业务完成"
  expect(project(pending,{fact:"handoff",version:1,status:"completed"}).sendStatus).toBe("unknown");
 });
 test("失败的交接显示需关注且不计完成，后续成功才计入",()=>{
- expect(handoffStatus(pending)).toBe("queued");
+ expect(handoffStatus(pending)).toBe("not_started");
  const failed=project(pending,{fact:"handoff",version:1,status:"failed"});
  expect(handoffStatus(failed)).toBe("failed");
  expect(handoffStatus(project(failed,{fact:"handoff",version:2,status:"completed"}))).toBe("completed");

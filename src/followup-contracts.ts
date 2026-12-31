@@ -19,8 +19,10 @@ const form = {
   components: ExecutionTemplateDefinitionSchema.properties.components,
   purpose: Type.Literal("customer_followup"),
   bindings: Type.Array(FormBindingSchema, { minItems: 1, maxItems: 12 }),
-  completion: Type.Required(Type.Pick(ExecutionTemplateDefinitionSchema, ["completion"])).properties
-    .completion,
+  completion: Type.Object({
+    button: ExecutionComponentSchema.properties.id,
+    receipt: Type.Literal("followup.submitted"),
+  }, strict),
 };
 export const FollowupTemplate = Type.Union([
   Type.Object({ ...form, mode: Type.Literal("manual") }, strict),

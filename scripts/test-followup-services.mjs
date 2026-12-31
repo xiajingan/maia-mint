@@ -20,7 +20,7 @@ import { registerTaskRoutes } from "../../maia-mud/dist/mint/task-routes.js";
 import { createTasks } from "../../maia-mud/dist/mint/tasks.js";
 import { followupTemplate } from "../../maia-mud/dist/mint/template-operations.js";
 import { createInstallRecords } from "../../maia-mud/dist/application/wecom-install-records.js";
-import { currentExecution } from "../../maia-mud/dist/application/execution-session.js";
+import { acquireExecution, confirmExecution, currentExecution } from "../../maia-mud/dist/application/execution-session.js";
 import { loadStemTerminals } from "../../maia-mud/dist/infrastructure/stem-terminals.js";
 import { createSecretCipher } from "../../maia-mud/dist/infrastructure/wecom/secrets.js";
 import { MudError } from "../../maia-mud/dist/domain/errors.js";
@@ -106,7 +106,6 @@ try {
     }
     if (templateVersion === 3 || templateVersion === 4) {
       definition.mainAction = null;
-      definition.mode = "manual";
       const submit = definition.components.at(-1);
       definition.components = [definition.components.find((component) => component.type === "contact"), submit];
       definition.bindings = [definition.bindings.at(-1)];
@@ -124,6 +123,18 @@ try {
   // Sign the actual system template and action graph using a throwaway test key.
   const state = { assets: [], versions: [] };
   addSystem(state);
+  let chatVersion = 1;
+  let detached = false;
+  let chatReads = 0;
+  function manualChat(templateVersion) {
+    const definition = structuredClone(state.versions.find(v => v.id === "25").definition);
+    definition.name = "本人单聊 " + templateVersion;
+    definition.mainAction = null;
+    definition.components.push({ id: "title", type: "info", field: "task_name", label: "任务名称", version: 1 });
+    definition.workbenchOrder = ["title", "who"];
+    const manifestDigest = createHash("sha256").update(JSON.stringify(definition)).digest("hex");
+    return { definition, templateVersion, manifestDigest };
+  }
   const customized = state.versions.find(v => v.id === "34").definition;
   customized.components.push({ id:"phrase", type:"text", version:1, label:"固定短语", content:"仅供页面使用" });
   customized.sidebarOrder = customized.components.map(c => c.id).reverse();
@@ -145,6 +156,7 @@ try {
     tracePlan: plan.executable.trace,
   };
   let customerChecks = 0;
+  let connectionChecks = 0;
   let customerAllowed = true;
   let suppressReceipt = false;
   let loseRegistrationReply = false;
@@ -159,6 +171,13 @@ try {
     })),
     stem: {
       ...transport,
+      binding: {
+        ...transport.binding,
+        context: (scope) => {
+          connectionChecks++;
+          return transport.binding.context(scope);
+        },
+      },
       executions: async (operation, body) => {
         if (suppressReceipt && operation === "settle") throw new Error("模拟 Mint 写入后通知丢失");
         const response = await transport.executions(operation, body);
@@ -177,13 +196,21 @@ try {
         return delivery;
       },
       resolveManualStarted: async (_, pin) =>
-        pin.id === "34" && pin.version === delivery.templateVersion
+        pin.id === "25" && pin.version <= chatVersion ? manualChat(pin.version)
+        : pin.id === "34" && pin.version === 3 ? publishedForm(3)
+        : pin.id === "34" && pin.version === delivery.templateVersion
           ? delivery
           : pin.id === "35" && pin.version <= currentRelease ? publishedForm(pin.version) : undefined,
-      resolveManual: async (_, pin) =>
-        pin.id === "34" && pin.version === undefined
+      resolveManual: async (_, pin) => {
+        if (pin.id === "25" && pin.version === undefined) {
+          chatReads++;
+          return manualChat(chatVersion);
+        }
+        if (pin.id === "34" && detached) return publishedForm(3);
+        return pin.id === "34" && pin.version === undefined
           ? delivery
-          : pin.id === "35" && pin.version === undefined ? publishedForm(currentRelease) : undefined,
+          : pin.id === "35" && pin.version === undefined ? publishedForm(currentRelease) : undefined;
+      },
     },
     recipients: async (_, ids) => {
       customerChecks++;
@@ -260,6 +287,61 @@ try {
     },
   });
   const invoke = (scope, body) => management.followups.invoke(scope, body, Date.now() + 60000);
+  async function completeChat(checkIdle) {
+    const input = { templateId: "25", text: "人工交接", requestId: randomUUID() };
+    const before = chatReads;
+    const created = await publish(["31"], input);
+    assert.equal(chatReads - before, 1, "手工发布只取一次有效模板");
+    assert.deepEqual(await publish(["31"], input), created);
+    assert.equal(chatReads - before, 1, "重放已接收的请求不再解析当前模板");
+    const beforeDetail = connectionChecks;
+    const ready = await request("GET", "/" + created.taskId);
+    assert.equal(ready.status, "not_started");
+    assert.equal(ready.terminalOffline, undefined);
+    assert.equal(connectionChecks, beforeDetail, "本人执行与终端在线状态无关");
+    await checkIdle?.();
+    const first = await view();
+    assert.equal(first.name, "本人单聊 " + chatVersion);
+    assert.equal(first.taskId, created.taskId);
+    assert.equal(first.step, "open_chat");
+    assert.equal(first.text, "");
+    assert.equal(first.components[0].field, "task_name");
+    const run = async (item, page) => {
+      const scope = { ...base, pageId: page.pageId };
+      const claim = await acquireExecution(transport.executions, scope, item, randomUUID());
+      await confirmExecution(transport.executions, scope, { ...item, ...claim });
+      return claim;
+    };
+    customerAllowed = false;
+    await assert.rejects(run(first, workbench), { code: "FORBIDDEN" });
+    customerAllowed = true;
+    const open = await run(first, workbench);
+    await checkIdle?.();
+    chatVersion++;
+    assert.deepEqual(await publish(["31"], input), created);
+    await assert.rejects(run(first, workbench), { code: "CONFLICT" });
+    const mismatch = await view(forCustomer("32"));
+    assert.equal(mismatch.text, "");
+    assert.equal(mismatch.step, "none");
+    const draft = await view(sidebar);
+    assert.equal(draft.name, first.name);
+    assert.equal(draft.step, "sidebar_draft");
+    assert.equal(draft.text, input.text);
+    const filled = await run(draft, sidebar);
+    assert.equal(filled.attemptId, open.attemptId);
+    assert.equal(filled.text, input.text);
+    const detail = await transport.executions("detail", { tenantId: "10", todoId: created.todoId });
+    assert.equal(detail.items[0].attempts.length, 1);
+    assert.equal(detail.items[0].attempts[0].mode, "manual");
+    assert.equal(detail.items[0].status, "completed");
+    assert.equal(detail.items[0].sendStatus, "unknown");
+    assert.equal(await view(), null);
+    await queue.deliver(id => failed.push(id));
+    assert.deepEqual(failed, []);
+    const result = await request("GET", "/" + created.taskId);
+    assert.equal(result.status, "completed");
+    assert.equal(result.items[0].sendStatus, "unknown");
+  }
   assert.deepEqual((await request("GET", "/options")).accounts, [
     { accountId: "14", label: "未关联终端", hasTerminal: false },
   ]);
@@ -497,6 +579,7 @@ try {
   assert.deepEqual(failed, []);
   assert.equal((await request("GET", "/" + manualPreset.taskId)).status, "completed");
   assert.equal(await current(), undefined);
+  await completeChat();
   account.terminalId = "13";
   assert.deepEqual((await request("GET", "/options")).accounts, [
     { accountId: "14", label: "测试终端", hasTerminal: true },
@@ -670,8 +753,14 @@ try {
   assert.equal((await device.claim(header)).lease,null);
   for (const [release, expected] of [[3, "提交并完成"], [4, "下周跟进"]]) {
     currentRelease = release;
-    const task = await publish(["31"]);
+    const command = { requestId: randomUUID() };
+    const task = await publish(["31"], command);
     const form = await current(sidebar);
+    assert.equal(form.template.mode, "manual");
+    currentRelease = 2;
+    assert.deepEqual(await publish(["31"], command), task);
+    currentRelease = release;
+    assert.equal((await device.claim(header)).lease, null);
     assert.equal(form.taskId, task.taskId);
     assert.equal(form.template.components.length, release === 3 ? 2 : 3);
     const submission = { ...input(form, "submit", 0, ""), values: {} };
@@ -682,9 +771,29 @@ try {
     assert.equal(result.items[0].followup.needsFollowUp, false);
     assert.equal(await current(), undefined);
   }
+  const changed = await publish(["31"], { templateId: "34" });
+  const oldAutomatic = await current(sidebar);
+  assert.equal(oldAutomatic.template.mode, "automatic");
+  detached = true;
+  assert.equal((await device.claim(header)).lease, null);
+  const converted = await current(sidebar);
+  assert.equal(converted.taskId, changed.taskId);
+  assert.equal(converted.template.mode, "manual");
+  assert.equal(converted.template.templateVersion, 3);
+  assert.equal(converted.template.actionId, undefined);
+  assert(converted.viewRevision > oldAutomatic.viewRevision);
+  await assert.rejects(invoke(sidebar, input(oldAutomatic, "submit", 0, "旧页面")), { code: "CONFLICT" });
+  assert.equal((await management.followups.read(sidebar, converted.executionId, converted)).recordRevision, 0);
+  const updated = { ...input(converted, "submit", 0, ""), values: {} };
+  assert.equal((await invoke(sidebar, updated)).receipt, "followup.submitted");
+  assert.equal(redemptions.at(-1).executor, "manual");
+  await queue.deliver(id => failed.push(id));
+  assert.equal((await request("GET", "/" + changed.taskId)).status, "completed");
+  assert.equal(await view(), null);
+  await completeChat(async () => assert.equal((await device.claim(header)).lease, null));
   assert.deepEqual(failed, []);
   console.log(
-    "Mint / Stem 未关联终端人工跟进、人工抢先提交与队列释放、匹配侧栏写入、自动跟进、签名投影、换版、撤权、取消、回执恢复、到期、部分完成和事件确认通过",
+    "Mint / Stem 无主动作人工单聊与跟进、未关联终端、人工抢先提交与队列释放、匹配侧栏写入、自动跟进、签名投影、换版、撤权、取消、回执恢复、到期、部分完成和事件确认通过",
   );
 } finally {
   await Promise.allSettled([mint.close(), stem?.close()]);

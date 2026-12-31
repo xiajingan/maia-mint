@@ -66,6 +66,10 @@ export function validateTemplate(
   const { components } = template;
   if (new Set(components.map((c) => c.id)).size !== components.length)
     throw new MudError("INCOMPATIBLE");
+  for (const part of components) {
+    if ((part.type === "info") !== (part.field !== undefined) || (binding && part.type === "info"))
+      throw new MudError("INCOMPATIBLE");
+  }
   const sidebar = orderedComponents(template, true);
   const workbench = draft && !components.length ? [] : orderedComponents(template, false);
   if (!draft && (!sidebar.length || !workbench.length || new Set([...sidebar, ...workbench]).size !== components.length))
@@ -75,17 +79,15 @@ export function validateTemplate(
   if (template.purpose === "customer_followup") {
     if (binding) throw new MudError("FORBIDDEN");
     if (!draft && (
-      workbench.length !== 1 || workbench[0]?.type !== "contact" ||
+      !workbench.some(c => c.type === "contact") || workbench.some(c => c.type !== "contact" && c.type !== "info") ||
       components.filter(c => c.type === "contact").length !== 1 ||
       !sidebar.some(c => c.type === "contact") ||
-      components.some(c => c.type !== "contact" && !sidebar.includes(c))
+      components.some(c => c.type !== "info" && !sidebar.includes(c))
     )) throw new MudError("INCOMPATIBLE");
     return validateForm(template, draft);
   }
   if (
-    template.mode ||
     template.bindings ||
-    template.completion ||
     components.some((c) => c.action === "invoke")
   )
     throw new MudError("INVALID_INPUT");

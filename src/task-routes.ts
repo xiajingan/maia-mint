@@ -263,6 +263,7 @@ export function registerTaskRoutes(
       {
         purpose: Type.Optional(Type.Literal("customer_followup")),
         followupMode: Type.Optional(Type.Union([Type.Literal("manual"), Type.Literal("automatic")])),
+        manualChat: Type.Optional(Type.Literal(true)),
         tenantId: IdSchema,
         ownerWorkspaceId: IdSchema,
         ownerUserId: IdSchema,
@@ -304,16 +305,20 @@ export function registerTaskRoutes(
             const [target] = await m.recipients(s, [b.targetId]);
             if (target?.recipientRef !== b.recipientRef) throw new MudError("FORBIDDEN");
           }
-          if (Boolean(b.purpose) !== Boolean(b.followupMode)) throw new MudError("FORBIDDEN");
-          if (op === "latest")
-            return { template: await latestTemplate(m.assets, actor, b.templateId, b.followupMode) };
-          if (b.followupMode === "manual") {
+          if (Boolean(b.purpose) !== Boolean(b.followupMode) || (b.manualChat && b.purpose))
+            throw new MudError("FORBIDDEN");
+          if (op === "latest") {
+            const executor = b.manualChat || b.followupMode === "manual" ? "manual" : "select";
+            return { template: await latestTemplate(m.assets, actor, b.templateId, !!b.purpose, executor) };
+          }
+          if (b.manualChat || b.followupMode === "manual") {
             if (op !== "authorize") throw new MudError("FORBIDDEN");
             const manual = await m.assets.resolveManualStarted(actor, {
               id: b.templateId,
               version: b.templateVersion,
             });
-            if (!manual || manual.manifestDigest !== b.manifestDigest) throw new MudError("FORBIDDEN");
+            if (!manual || manual.definition.purpose !== b.purpose || manual.manifestDigest !== b.manifestDigest)
+              throw new MudError("FORBIDDEN");
             return { authorized: true };
           }
           const a = await m.assets.resolveStarted(actor, b.templateId, b.templateVersion, b.manifestDigest);

@@ -31,6 +31,15 @@ type CurrentForm = Extract<
 const purpose = (tenantId: string, todoId: string, lineId: string, revision: number) =>
   ["mint:followup", tenantId, todoId, lineId, revision].join(":");
 
+// An unstarted target may have adopted a new publication without a main
+// action. Neither an old revision nor a manual-to-automatic switch is valid.
+function compatibleForm(registered: CurrentForm["template"], current: CurrentForm["template"]) {
+  return current.templateId === registered.templateId &&
+    current.templateVersion >= registered.templateVersion &&
+    (current.mode === registered.mode ||
+      (current.mode === "manual" && current.templateVersion > registered.templateVersion));
+}
+
 export function createFollowups(
   d: ManagementDeps,
   open: (row: typeof todos.$inferSelect) => Promise<Registration>,
@@ -113,8 +122,7 @@ export function createFollowups(
         authorized.todoId !== s.todoId ||
         authorized.targetLineId !== target.targetLineId ||
         authorized.recipientRef !== target.recipientRef ||
-        authorized.template.templateId !== s.template.templateId ||
-        authorized.template.mode !== s.template.mode
+        !compatibleForm(s.template, authorized.template)
       )
         throw new MudError("FORBIDDEN");
     }
@@ -126,7 +134,8 @@ export function createFollowups(
       id: s.template.templateId,
       version: s.template.templateVersion,
     });
-    if (!asset || asset.manifestDigest !== s.template.manifestDigest) throw new MudError("FORBIDDEN");
+    if (asset?.definition.purpose !== "customer_followup" || asset.manifestDigest !== s.template.manifestDigest)
+      throw new MudError("FORBIDDEN");
     const [current] = await d.recipients(a, [target.targetId]);
     if (current?.recipientRef !== target.recipientRef) throw new MudError("FORBIDDEN");
   }
@@ -361,8 +370,7 @@ export function createFollowups(
       // claimed a newer publication. Only Stem's authorized grant fixes the mapping.
       if (
         !Check(FollowupTemplate, template) ||
-        template.templateId !== registered.templateId ||
-        template.mode !== registered.mode
+        !compatibleForm(registered, template)
       )
         throw new MudError("FORBIDDEN");
       const [prior] = await db.select().from(receipts).where(identity(tenantId, invocationId));

@@ -9,7 +9,8 @@ export type Tx = Parameters<Parameters<ManagementDeps["db"]["transaction"]>[0]>[
 export type Policy = typeof policies.$inferSelect;
 export type Receipt = typeof receipts.$inferSelect;
 type Cancellation = { revision: number; draftCount: number };
-const due = (row: Policy) => !row.finished && row.expiresAt !== null && row.expiresAt <= BigInt(Date.now());
+export const due = (row: Pick<Policy, "finished" | "expiresAt">) =>
+  !row.finished && row.expiresAt !== null && row.expiresAt <= BigInt(Date.now());
 const drafts = (row: Policy) =>
   and(eq(entries.tenantId, row.tenantId), eq(entries.todoId, row.todoId), isNull(entries.submittedAt));
 
