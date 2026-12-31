@@ -73,7 +73,7 @@ try {
     mud: gateway,
     inboundKey,
     outboundKey,
-    minimumCeltVersion: "0.3.87",
+    minimumCeltVersion: "0.3.88",
     nextTaskId: next,
   });
   const listen = { host: "127.0.0.1", port: 0 };
@@ -628,7 +628,7 @@ try {
     sessionExpiresAt: observedAt + 900000,
     sequence: 1,
     lastSeenAt: observedAt,
-    celtVersion: "0.3.87",
+    celtVersion: "0.3.88",
     capabilities: ["action.flow.v2", "wecom.send_message", "wecom.sidebar_draft.v2"],
     runtimeObservation: sample({ state: "passed", reason: "none" }),
     wecomLoginObservation: sample({ state: "signed_in" }),
@@ -648,7 +648,7 @@ try {
         configuration: null,
       }),
     },
-    (v) => v === "0.3.87",
+    (v) => v === "0.3.88",
     Date.now,
     next,
   );
