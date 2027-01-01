@@ -61,6 +61,8 @@ export const ExecutionTemplateDefinitionSchema = Type.Object(
     purpose: Type.Optional(Type.Literal("customer_followup")),
     bindings: Type.Optional(Type.Array(FormBindingSchema, { maxItems: 12 })),
     mainAction: Type.Union([Type.Object({ id, version }, strict), Type.Null()]),
+    targetOnly: Type.Optional(Type.Array(buttonId, { uniqueItems: true, maxItems: 12 })),
+    requireFilled: Type.Optional(Type.Array(buttonId, { uniqueItems: true, maxItems: 12 })),
     workbenchOrder: Type.Optional(Type.Array(buttonId, { uniqueItems: true, maxItems: 12 })),
     sidebarOrder: Type.Optional(Type.Array(buttonId, { uniqueItems: true, maxItems: 12 })),
     components: Type.Array(ExecutionComponentSchema, { maxItems: 12 }),

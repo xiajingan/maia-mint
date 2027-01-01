@@ -14,6 +14,8 @@ const template = { templateId: id, templateVersion: version, manifestDigest: has
 const form = {
   ...template,
   name: ExecutionTemplateDefinitionSchema.properties.name,
+  targetOnly: ExecutionTemplateDefinitionSchema.properties.targetOnly,
+  requireFilled: ExecutionTemplateDefinitionSchema.properties.requireFilled,
   workbenchOrder: ExecutionTemplateDefinitionSchema.properties.workbenchOrder,
   sidebarOrder: ExecutionTemplateDefinitionSchema.properties.sidebarOrder,
   components: ExecutionTemplateDefinitionSchema.properties.components,

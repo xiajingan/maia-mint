@@ -15,7 +15,7 @@ const account = {
   tenantId: "10",
   ownerUserId: "11",
   instanceId: "12",
-  terminalId: "13",
+  terminalId: null,
   accountId: "14",
   bindingVersion: 1,
   channelAppId: "15",
@@ -57,7 +57,7 @@ function fixture(pool) {
     cipher: createSecretCipher(new Map([["test", randomBytes(32)]])),
   });
   const manifestDigest = "b".repeat(64);
-  const definition = { ...followupTemplate(), mainAction: null };
+  const definition = followupTemplate();
   const {components,bindings,name,purpose}=definition;
   const completion = submission(definition);
   const template = {components,bindings,completion,name,purpose,mode:"manual",templateId:"35",templateVersion:1,manifestDigest};
@@ -213,7 +213,7 @@ test.runIf(port > 0)(
         status:"failed",completedCount:0,failedCount:1,
       });
       await expect(f.preview(actor,closed.taskId)).rejects.toMatchObject({ code:"CONFLICT" });
-      const chat = await m.publish(actor,{ ...task(),templateId:"25", targetIds:["31","32"], text:"一条消息" },account);
+      const chat = await m.publish(actor,{ ...task(),templateId:"25", targetIds:["31","32"], text:"一条消息" }, { ...account, terminalId: "13" });
       const [x,y] = ids(chat.todoId);
       expect(await status(x)).toBeUndefined();
       const chatDetail = async () => (await start().list(actor,undefined,chat.taskId)).items[0];

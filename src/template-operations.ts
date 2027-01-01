@@ -85,6 +85,9 @@ export function validateForm(def: Definition, draft: boolean) {
       ends++;
       if (!op.modes.includes(executor) || op.receipt !== "followup.submitted")
         incompatible();
+      // The current action supplies only notes. Optional fields stay empty.
+      if (def.mainAction && def.components.some(c => c.required && c.id + ".value" !== b.inputs.notes))
+        incompatible();
       // Celt has a real input target and a declared, unchecked follow-up flag.
       if (def.mainAction && (!b.inputs.notes.endsWith(".value") || !b.inputs.needsFollowUp))
         incompatible();

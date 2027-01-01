@@ -11,7 +11,7 @@
       "type": "contact",
       "name": "联系人",
       "environment": "wecom",
-      "description": "在工作台点按打开当前执行对应的客户会话。",
+      "description": "从工作台或侧栏打开当前执行对应的客户会话。",
       "outputs": [
         {
           "key": "label",
@@ -120,7 +120,7 @@
           "name": "需要后续跟进",
           "type": "boolean",
           "required": false,
-          "description": "取复选框的选中状态。纯人工模板可省略，默认不跟进。"
+          "description": "映射复选框的勾选状态，未勾选表示无需跟进。"
         }
       ]
     },
@@ -148,7 +148,7 @@
           "name": "需要后续跟进",
           "type": "boolean",
           "required": false,
-          "description": "取复选框的选中状态。纯人工模板可省略，默认不跟进。"
+          "description": "映射复选框的勾选状态，未勾选表示无需跟进。"
         }
       ]
     },

@@ -14,14 +14,11 @@ export function orderedComponents<T extends { id: string }>(
   const { components } = template;
   const order = sidebar ? template.sidebarOrder : template.workbenchOrder;
   if (!order) return components;
-  const byId = new Map(components.map(c => [c.id, c]));
-  if (new Set(order).size !== order.length)
+  const members = new Set(order);
+  const visible = components.filter(c => members.has(c.id));
+  if (members.size !== order.length || visible.length !== order.length)
     throw new MudError("INCOMPATIBLE");
-  return order.map(id => {
-    const component = byId.get(id);
-    if (!component) throw new MudError("INCOMPATIBLE");
-    return component;
-  });
+  return visible;
 }
 
 export const bindingTemplateId = "33";
@@ -59,6 +56,17 @@ export function validateTemplate(
   binding: boolean,
   draft = false,
 ) {
+  validateDefinition(template, binding, draft);
+  if (!draft && !template.mainAction) throw new MudError("INCOMPATIBLE");
+}
+
+// Manual execution snapshots omit the action, including ones created from
+// templates with automatic delivery. Retain all form and purpose checks.
+export function validateTemplateSnapshot(template: Template) {
+  validateDefinition(template, false, false);
+}
+
+function validateDefinition(template: Template, binding: boolean, draft: boolean) {
   if (!Check(ExecutionTemplateDefinitionSchema, template))
     throw new MudError("INVALID_INPUT");
   if (binding !== (template.mainAction?.id === builtinIds.bind))
@@ -78,6 +86,12 @@ export function validateTemplate(
     throw new MudError("INCOMPATIBLE");
   if (template.purpose === "customer_followup") {
     if (binding) throw new MudError("FORBIDDEN");
+    if (template.targetOnly?.some(id =>
+      !sidebar.some(c => c.id === id && c.type !== "contact" && !workbench.includes(c))) ||
+      template.requireFilled?.some(id =>
+        !components.some(c => c.id === id && c.type === "button" && c.action === "invoke") ||
+        !template.bindings?.some(b => b.button === id)))
+      throw new MudError("INCOMPATIBLE");
     if (!draft && (
       !workbench.some(c => c.type === "contact") || workbench.some(c => c.type !== "contact" && c.type !== "info") ||
       components.filter(c => c.type === "contact").length !== 1 ||
@@ -87,7 +101,7 @@ export function validateTemplate(
     return validateForm(template, draft);
   }
   if (
-    template.bindings ||
+    template.targetOnly || template.requireFilled || template.bindings ||
     components.some((c) => c.action === "invoke")
   )
     throw new MudError("INVALID_INPUT");

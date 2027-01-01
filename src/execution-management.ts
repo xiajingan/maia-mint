@@ -166,7 +166,8 @@ export async function latestTemplate(
   executor: "manual" | "select",
 ): Promise<Registration["template"]> {
   const publication = await assets.resolveManual(actor, { id: templateId });
-  const manual = executor === "manual" || publication?.definition.mainAction === null;
+  if (publication && !publication.definition.mainAction) throw new MudError("INCOMPATIBLE");
+  const manual = executor === "manual";
   const delivery = manual ? undefined : await assets.resolve(actor, templateId);
   const resolved = manual ? publication : delivery;
   if (!resolved) throw new MudError("INCOMPATIBLE");
@@ -178,7 +179,9 @@ export async function latestTemplate(
     ...(definition.sidebarOrder && { sidebarOrder: definition.sidebarOrder }) };
   if (followup) {
     if (purpose !== "customer_followup" || !bindings) throw new MudError("INCOMPATIBLE");
-    const form = { ...base, purpose, bindings, completion: submission(definition) };
+    const form = { ...base, purpose, bindings, completion: submission(definition),
+      ...(definition.targetOnly && { targetOnly: definition.targetOnly }),
+      ...(definition.requireFilled && { requireFilled: definition.requireFilled }) };
     if (manual) return { ...form, mode: "manual" };
     if (!definition.mainAction || !delivery) throw new MudError("INCOMPATIBLE");
     return { ...form, mode: "automatic", actionId: delivery.actionId, actionVersion: delivery.actionVersion };
