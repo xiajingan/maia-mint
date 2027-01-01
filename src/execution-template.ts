@@ -77,10 +77,21 @@ function validateDefinition(template: Template, binding: boolean, draft: boolean
   for (const part of components) {
     if ((part.type === "info") !== (part.field !== undefined) || (binding && part.type === "info"))
       throw new MudError("INCOMPATIBLE");
+    if (!part.phases) continue;
+    if (template.targetOnly?.includes(part.id)) throw new MudError("INCOMPATIBLE");
+    if (part.type === "info") continue;
+    const phases = part.phases;
+    if (template.purpose !== "customer_followup" || part.type === "contact" ||
+        !(phases.length === 1 && phases[0] === "running" ||
+          phases.length === 2 && phases[0] === "preparing" && phases[1] === "running"))
+      throw new MudError("INCOMPATIBLE");
   }
   const sidebar = orderedComponents(template, true);
   const workbench = draft && !components.length ? [] : orderedComponents(template, false);
   if (!draft && (!sidebar.length || !workbench.length || new Set([...sidebar, ...workbench]).size !== components.length))
+    throw new MudError("INCOMPATIBLE");
+  if (!draft && workbench.some(c => c.type === "info" && !sidebar.includes(c) &&
+      (c.phases ? !c.phases.includes("preparing") : c.field === "execution_phase")))
     throw new MudError("INCOMPATIBLE");
   if (binding && (workbench[0]?.id !== "code" || workbench.at(-1)?.id !== "submit"))
     throw new MudError("INCOMPATIBLE");

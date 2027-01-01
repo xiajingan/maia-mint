@@ -18,8 +18,11 @@ export const ExecutionComponentSchema = Type.Object(
     label: name,
     field: Type.Optional(Type.Union([
       Type.Literal("task_name"), Type.Literal("task_status"),
-      Type.Literal("account"), Type.Literal("customer"),
+      Type.Literal("account"), Type.Literal("customer"), Type.Literal("execution_phase"),
     ])),
+    phases: Type.Optional(Type.Array(Type.Union([
+      Type.Literal("preparing"), Type.Literal("running"), Type.Literal("completed"),
+    ]), { minItems: 1, maxItems: 3, uniqueItems: true })),
     content: Type.Optional(Type.String({ minLength: 1, maxLength: 1000 })),
     required: Type.Optional(Type.Boolean()),
     placeholder: Type.Optional(name),

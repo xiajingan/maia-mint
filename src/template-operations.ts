@@ -117,6 +117,7 @@ export function dynamicSources(mapping: Mapping) {
 export function mapFollowup(mapping: Mapping, values: Record<string, unknown>, submit: boolean, components: Component[] = []) {
   const [id, key] = mapping.notes.split(".");
   const part = components.find(c => c.id === id);
+  if (part?.type === "info") throw new MudError("INVALID_INPUT");
   const raw = key === "label" || key === "content" ? part?.[key] : field(values, mapping.notes);
   const flag = mapping.needsFollowUp ? field(values, mapping.needsFollowUp) : false;
   if (

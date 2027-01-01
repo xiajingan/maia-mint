@@ -39,6 +39,87 @@ function custom() {
   return template;
 }
 
+// TC-003
+test("单聊和跟进共用信息阶段，人工与自动快照保留阶段和自定义文案", async () => {
+  const info = ["execution_phase", "task_name", "account", "customer", "task_status"].map(field => ({
+    id: field, field, type: "info", version: 1, label: "本次跟进已完成", phases: ["preparing", "completed"],
+  }));
+  const form = followupTemplate();
+  const chat = { name: "单聊", environment: "wecom", mainAction: { id: "26", version: 1 },
+    components: [form.components[0], { id: "body", type: "text", label: "正文", version: 1 }] };
+  for (const definition of [form, chat]) {
+    definition.components.push(...info);
+    const publication = { definition, templateVersion: 1, manifestDigest: "a".repeat(64) };
+    const resolve = async () => ({ ...publication, actionId: definition.mainAction.id, actionVersion: 1 });
+    for (const mode of ["manual", "select"]) {
+      const snapshot = await latestTemplate({ resolveManual: resolve, resolve }, {}, definition === chat ? "25" : "34", definition === form, mode);
+      expect(snapshot.components.slice(-5)).toEqual(info);
+      validateTemplateSnapshot({ ...definition, mainAction: mode === "manual" ? null : definition.mainAction });
+    }
+  }
+  expect(catalog.components.find(c => c.type === "info")).toMatchObject({
+    description: expect.stringContaining("执行阶段"), outputs: [],
+  });
+});
+
+// TC-003
+test("跟进控件须覆盖执行中，禁止阶段与仅目标客户叠加及信息值提交", () => {
+  const t = custom();
+  const hint = { id: "hint", field: "execution_phase", type: "info", label: "已完成", version: 1, phases: ["completed"] };
+  t.components.push(hint);
+  t.sidebarOrder.push(hint.id);
+  const rejects = part => {
+    const components = t.components.map(c => c.id === part.id ? part : c);
+    expect(() => validateTemplate({ ...t, components }, false, true)).toThrow();
+    expect(() => validateTemplateSnapshot({ ...t, components })).toThrow();
+  };
+  for (const phases of [[], ["running", "running"], ["unknown"]]) rejects({ ...hint, phases });
+  for (const c of t.components.filter(c => c !== hint)) {
+    if (c.type === "contact") {
+      rejects({ ...c, phases: ["running"] });
+      continue;
+    }
+    for (const phases of [["running"], ["preparing", "running"]]) {
+      c.phases = phases;
+      validateTemplate(t, false);
+      expect(() => validateTemplate({ ...t, targetOnly: [c.id] }, false, true)).toThrow();
+    }
+    for (const phases of [["preparing"], ["completed"], ["running", "completed"], ["running", "preparing"]])
+      rejects({ ...c, phases });
+  }
+  expect(() => validateTemplate({ ...t, targetOnly: ["hint"] }, false)).toThrow();
+  const binding = defaultBindingTemplate();
+  binding.components[0].phases = ["running"];
+  expect(() => validateTemplate(binding, true)).toThrow();
+  const chat = { name: "单聊", environment: "wecom", mainAction: { id: "26", version: 1 },
+    components: [t.components[0], { id: "body", type: "text", label: "正文", version: 1, phases: ["running"] }] };
+  expect(() => validateTemplate(chat, false)).toThrow();
+  t.mainAction = null;
+  for (const b of t.bindings) b.inputs = { notes: "hint.label" };
+  expect(() => validateTemplateSnapshot(t)).toThrow();
+  expect(() => mapFollowup({ notes: "hint.label" }, {}, true, t.components)).toThrow();
+});
+
+// TC-003
+test("工作台独有信息只选执行中可存草稿，发布与执行必须有可见阶段", () => {
+  const t = custom();
+  const hint = { id: "hint", type: "info", field: "execution_phase", version: 1, label: "任务进度", phases: ["running"] };
+  t.components.push(hint);
+  t.workbenchOrder.push(hint.id);
+  validateTemplate(t, false, true);
+  expect(() => validateTemplate(t, false)).toThrow();
+  expect(() => validateTemplateSnapshot(t)).toThrow();
+  hint.phases = ["completed"];
+  expect(() => validateTemplate(t, false)).toThrow();
+  hint.phases = ["preparing", "running"];
+  validateTemplate(t, false);
+  delete hint.phases;
+  validateTemplate(t, false, true);
+  expect(() => validateTemplate(t, false)).toThrow();
+  hint.field = "task_name";
+  validateTemplate(t, false);
+});
+
 test("工作台和侧栏独立选择组件，绑定保留两个受控锚点", () => {
   const t = custom();
   validateTemplate(t, false);
