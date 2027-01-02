@@ -18,7 +18,7 @@ import { executionStore } from "../../maia-stem/dist/execution-store.js";
 import { createManagement } from "../../maia-mud/dist/mint/execution-management.js";
 import { registerTaskRoutes } from "../../maia-mud/dist/mint/task-routes.js";
 import { createTasks } from "../../maia-mud/dist/mint/tasks.js";
-import { followupTemplate } from "../../maia-mud/dist/mint/template-operations.js";
+import { defaultPhaseRules, followupTemplate } from "../../maia-mud/dist/mint/template-operations.js";
 import { createInstallRecords } from "../../maia-mud/dist/application/wecom-install-records.js";
 import { acquireExecution, confirmExecution, currentExecution } from "../../maia-mud/dist/application/execution-session.js";
 import { loadStemTerminals } from "../../maia-mud/dist/infrastructure/stem-terminals.js";
@@ -97,10 +97,16 @@ try {
   let memberOwner = actor.userId;
   let currentRelease = 1;
   let incompatible = false;
+  const customRules = {
+    running: { match: "any", conditions: [{ fact: "form.ready" }, { fact: "contact.opened", componentId: "contact" }] },
+    completed: { componentId: "submit", receipt: "followup.submitted" },
+  };
   function publishedForm(templateVersion) {
     if (incompatible) throw new MudError("INCOMPATIBLE");
     const definition = followupTemplate();
     if (templateVersion >= 2) {
+      definition.phaseRules = structuredClone(customRules);
+      if (templateVersion === 5) definition.phaseRules.running.match = "all";
       definition.components.find((component) => component.type === "input").id = "summary";
       for (const b of definition.bindings) b.inputs.notes = "summary.value";
     }
@@ -128,12 +134,16 @@ try {
   function manualChat(templateVersion) {
     const definition = structuredClone(state.versions.find(v => v.id === "25").definition);
     definition.name = "本人单聊 " + templateVersion;
-    definition.components.unshift({ id: "title", type: "info", field: "task_name", label: "任务名称", version: 1 });
+    definition.components.unshift({ id: "title", type: "info", field: "task_name", label: "任务名称", version: 1,
+      phases: ["preparing"] });
+    definition.phaseRules = defaultPhaseRules(definition);
+    definition.phaseRules.running.conditions.push({ fact: "contact.opened", componentId: "who" });
     definition.workbenchOrder = ["title", "who"];
     const manifestDigest = createHash("sha256").update(JSON.stringify(definition)).digest("hex");
     return { definition, templateVersion, manifestDigest };
   }
   const customized = state.versions.find(v => v.id === "34").definition;
+  customized.phaseRules = customRules;
   customized.components.push({ id:"phrase", type:"text", version:1, label:"固定短语", content:"仅供页面使用" });
   customized.sidebarOrder = customized.components.map(c => c.id);
   const plan = graph(state, "11", { id: "34" });
@@ -378,6 +388,7 @@ try {
   const again = await current(sidebar);
   assert.equal(again.executionId, a.executionId);
   assert.equal(again.template.templateVersion, 1);
+  assert.deepEqual(again.template.phaseRules, defaultPhaseRules(again.template));
   assert.equal((await management.followups.read(sidebar, a.executionId, again)).notes, "初次保存");
   assert.equal(customerChecks - beforeRead, 0, "读取冻结目标的草稿不重复访问企微客户目录");
   await assert.rejects(management.followups.read(sidebar, a.executionId, { ...again, targetLineId: "99" }), {
@@ -397,6 +408,7 @@ try {
   const b = await current(bPage);
   assert.equal(b.recipientRef, "ref32");
   assert.equal(b.template.templateVersion, 2);
+  assert.deepEqual(b.template.phaseRules, customRules);
   assert.equal(b.template.bindings[0].inputs.notes, "summary.value");
   const preview = () => request("GET", "/" + first.taskId + "/cancellation");
   const stale = await preview();
@@ -576,6 +588,39 @@ try {
   assert.equal((await request("GET", "/" + manualPreset.taskId)).status, "completed");
   assert.equal(await current(), undefined);
   await completeChat();
+  // A matched sidebar alone is insufficient when the template also requires
+  // an opening interaction. Never carry A's interaction forward to B.
+  currentRelease = 5;
+  const gated = await publish(["31", "32"]);
+  for (const page of [sidebar, bPage]) {
+    const preparing = await current();
+    assert.equal(preparing.taskId, gated.taskId);
+    assert.equal(preparing.contactOpened, false);
+    const locked = await current(page);
+    assert.equal(locked.enabled, false);
+    await assert.rejects(invoke(page, input(locked, "submit", 0, "未打开会话")), { code: "FORBIDDEN" });
+    const interaction = {
+      ...base, pageId: workbench.pageId, host: workbench.host, executionId: preparing.executionId,
+      viewRevision: preparing.viewRevision, componentId: "contact", result: "contact.opened",
+    };
+    await assert.rejects(transport.executions("interaction", { ...interaction, componentId: "save" }), {
+      code: "FORBIDDEN",
+    });
+    assert.deepEqual(await transport.executions("interaction", interaction), { accepted: true });
+    assert.equal((await current()).enabled, false);
+    const ready = await current(page);
+    assert.equal(ready.contactOpened, true);
+    assert.equal(ready.enabled, true);
+    assert.equal((await invoke(page, input(ready, "save", 0, "本轮草稿"))).receipt, "followup.saved");
+    const resumed = await current(page);
+    assert.equal(resumed.contactOpened, true);
+    assert.equal(resumed.enabled, true);
+    assert.equal((await invoke(page, input(resumed, "submit", 1, "已按条件打开会话"))).receipt, "followup.submitted");
+    await assert.rejects(transport.executions("interaction", interaction), { code: "CONFLICT" });
+  }
+  await queue.deliver(id => failed.push(id));
+  assert.deepEqual(failed, []);
+  assert.equal((await request("GET", "/" + gated.taskId)).status, "completed");
   account.terminalId = "13";
   assert.deepEqual((await request("GET", "/options")).accounts, [
     { accountId: "14", label: "测试终端", hasTerminal: true },
@@ -662,6 +707,8 @@ try {
   assert.equal(lease.template.actionId, "35");
   assert.equal(lease.template.manifestDigest, candidate.digest);
   assert.equal(lease.template.sidebarOrder, undefined);
+  assert.equal(lease.template.phaseRules, undefined);
+  assert.deepEqual(before.template.phaseRules, customRules);
   assert.equal(lease.template.components.at(-1).content, undefined);
   assert.equal(before.template.components.at(-1).content, "仅供页面使用");
   assert.deepEqual(before.template.sidebarOrder, customized.sidebarOrder);

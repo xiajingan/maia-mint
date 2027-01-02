@@ -39,6 +39,26 @@ export const ExecutionComponentSchema = Type.Object(
   strict,
 );
 const buttonId = ExecutionComponentSchema.properties.id;
+export const PhaseFactSchema = Type.Union([
+  Type.Literal("form.ready"), Type.Literal("content.ready"), Type.Literal("contact.opened"),
+]);
+export const CompletionReceiptSchema = Type.Union([
+  Type.Literal("followup.submitted"), Type.Literal("chat.handoff"),
+]);
+export const PhaseRulesSchema = Type.Object({
+  running: Type.Object({
+    match: Type.Union([Type.Literal("all"), Type.Literal("any")]),
+    conditions: Type.Array(Type.Object({
+      fact: PhaseFactSchema,
+      componentId: Type.Optional(buttonId),
+    }, strict), { minItems: 1, maxItems: 2, uniqueItems: true }),
+  }, strict),
+  completed: Type.Object({
+    componentId: buttonId,
+    receipt: CompletionReceiptSchema,
+  }, strict),
+}, strict);
+export type PhaseRules = Static<typeof PhaseRulesSchema>;
 const source = Type.String({ maxLength: 56 });
 export const FormBindingSchema = Type.Object(
   {
@@ -62,6 +82,7 @@ export const ExecutionTemplateDefinitionSchema = Type.Object(
     name,
     environment: Type.Literal("wecom"),
     purpose: Type.Optional(Type.Literal("customer_followup")),
+    phaseRules: Type.Optional(PhaseRulesSchema),
     bindings: Type.Optional(Type.Array(FormBindingSchema, { maxItems: 12 })),
     mainAction: Type.Union([Type.Object({ id, version }, strict), Type.Null()]),
     targetOnly: Type.Optional(Type.Array(buttonId, { uniqueItems: true, maxItems: 12 })),

@@ -1,4 +1,4 @@
-import { validateForm, followupTemplate } from "./template-operations.js";
+import { validateForm, followupTemplate, validatePhaseRules } from "./template-operations.js";
 import { Check } from "typebox/value";
 import {
   ExecutionTemplateDefinitionSchema,
@@ -84,6 +84,8 @@ function validateDefinition(template: Template, binding: boolean, draft: boolean
   const { components } = template;
   if (new Set(components.map((c) => c.id)).size !== components.length)
     throw new MudError("INCOMPATIBLE");
+  if (binding && template.phaseRules) throw new MudError("FORBIDDEN");
+  validatePhaseRules(template, draft);
   for (const part of components) {
     if ((part.type === "info") !== (part.field !== undefined) || (binding && part.type === "info"))
       throw new MudError("INCOMPATIBLE");

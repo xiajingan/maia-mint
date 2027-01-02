@@ -4,6 +4,8 @@ import type { Static } from "typebox";
 import type { WecomAccountService } from "../application/wecom-account.js";
 import { ErrorViewSchema } from "../contracts/index.js";
 import {
+  ComponentInteractionSchema,
+  ComponentInteractionResultSchema,
   InvokeTemplateOperationSchema,
   InvocationResultSchema,
   WecomTaskExecutionInputSchema,
@@ -120,6 +122,28 @@ export function registerAccountTasks(
           Date.now() + 30_000,
         );
       return result;
+    },
+  );
+  app.post<{ Body: Static<typeof ComponentInteractionSchema> }>(
+    accountPath + "/execution/interaction",
+    {
+      ...options,
+      bodyLimit: 2048,
+      validatorCompiler: ({ schema }) => formValidator.compile(schema),
+      schema: {
+        operationId: "confirmComponentInteraction",
+        body: ComponentInteractionSchema,
+        response: { 200: ComponentInteractionResultSchema, ...errors },
+      },
+    },
+    async (req, reply) => {
+      void reply.header("Cache-Control", "private, no-store");
+      return account().confirmInteraction(
+        req.body,
+        sessionCookie(req, req.body.context),
+        pageHeader(req),
+        req.headers["x-maia-csrf"],
+      );
     },
   );
   app.post<{ Body: Static<typeof InvokeTemplateOperationSchema> }>(

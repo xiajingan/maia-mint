@@ -12,7 +12,7 @@ import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { ExecutionComponentSchema, ExecutionTemplateDefinitionSchema } from "./template-definition.js";
 import { validateTemplate } from "./execution-template.js";
-import { submission } from "./template-operations.js";
+import { defaultPhaseRules, submission } from "./template-operations.js";
 import { MudError } from "../domain/errors.js";
 import { IdSchema as id } from "../contracts/ids.js";
 import type { Subject } from "../contracts/index.js";
@@ -27,6 +27,7 @@ const chatTemplate = {
   templateVersion: version,
   name,
   manifestDigest: Type.String({ minLength: 32, maxLength: 128 }),
+  phaseRules: ExecutionTemplateDefinitionSchema.properties.phaseRules,
   workbenchOrder: ExecutionTemplateDefinitionSchema.properties.workbenchOrder,
   sidebarOrder: ExecutionTemplateDefinitionSchema.properties.sidebarOrder,
   components: Type.Array(ExecutionComponentSchema, { minItems: 2, maxItems: 12 }),
@@ -175,6 +176,7 @@ export async function latestTemplate(
   validateTemplate(definition, false);
   const { name, components, purpose, bindings } = definition;
   const base = { templateId, templateVersion, manifestDigest, name, components,
+    phaseRules: definition.phaseRules ?? defaultPhaseRules(definition),
     ...(definition.workbenchOrder && { workbenchOrder: definition.workbenchOrder }),
     ...(definition.sidebarOrder && { sidebarOrder: definition.sidebarOrder }) };
   if (followup) {

@@ -96,6 +96,45 @@
       ]
     }
   ],
+  "phaseConditions": [
+    {
+      "fact": "form.ready",
+      "name": "跟进表单已就绪",
+      "description": "当前执行已取得跟进表单和有效操作权限。切换客户或授权失效后重新判断。",
+      "purposes": ["customer_followup"]
+    },
+    {
+      "fact": "content.ready",
+      "name": "单聊正文已就绪",
+      "description": "当前执行已取得可填写的单聊正文。切换客户或授权失效后重新判断。",
+      "purposes": ["single_chat"]
+    },
+    {
+      "fact": "contact.opened",
+      "name": "已打开联系人会话",
+      "description": "指定联系人组件已成功打开本轮目标会话。此结果仅用于页面显示，不能代替业务授权。",
+      "purposes": ["single_chat", "customer_followup"],
+      "componentType": "contact"
+    }
+  ],
+  "completionReceipts": [
+    {
+      "receipt": "followup.submitted",
+      "name": "跟进提交成功",
+      "description": "所选按钮正式提交当前客户的跟进记录，接口返回成功后完成本项。保存草稿不完成。",
+      "purpose": "customer_followup",
+      "componentType": "button",
+      "operationId": "mint.followup.submit"
+    },
+    {
+      "receipt": "chat.handoff",
+      "name": "单聊正文交接成功",
+      "description": "当前正文组件将内容交接给聊天输入框，接口确认成功后完成本项。交接不代表已发送。",
+      "purpose": "single_chat",
+      "componentType": "text",
+      "operationId": "stem.sidebar_draft"
+    }
+  ],
   "operations": [
     {
       "id": "mint.followup.save",

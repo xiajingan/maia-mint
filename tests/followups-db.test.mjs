@@ -6,7 +6,7 @@ import { test, expect, vi } from "vitest";
 import { createManagement } from "../src/mint/execution-management.js";
 import { createInstallRecords } from "../src/application/wecom-install-records.js";
 import { createSecretCipher } from "../src/infrastructure/wecom/secrets.js";
-import { followupTemplate, submission } from "../src/mint/template-operations.js";
+import { defaultPhaseRules, followupTemplate, submission } from "../src/mint/template-operations.js";
 import { MudError } from "../src/domain/errors.js";
 
 const port = Number(process.env.MINT_TIDB_PORT);
@@ -146,7 +146,7 @@ function fixture(pool) {
     return m;
   }
   const ids = (todoId) => Array.from(targets.keys()).filter((id) => targets.get(id).todoId === todoId);
-  return { start, opts, ids, stopped, settled, grants, targets };
+  return { start, opts, ids, stopped, settled, grants, targets, template };
 }
 
 // MINT_TIDB_PORT 指向独立的本机 TiDB。只创建并清理本测试的随机库。
@@ -166,7 +166,7 @@ test.runIf(port > 0)(
         );
         for (const statement of sql.split("--> statement-breakpoint")) await pool.query(statement);
       }
-      const { start, opts, ids, stopped, settled, grants, targets } = fixture(pool);
+      const { start, opts, ids, stopped, settled, grants, targets, template } = fixture(pool);
       const m = start(),
         f = m.followups;
       const queue = await m.publish(actor, task(), account);
@@ -240,6 +240,15 @@ test.runIf(port > 0)(
         code: "CONFLICT",
       });
       const [a, b, c] = ids(t.todoId);
+      template.phaseRules = defaultPhaseRules(template);
+      template.phaseRules.completed.componentId = "save";
+      await expect(f.invoke(page, input(a, "submit", 0, "错误回执"), session()))
+        .rejects.toMatchObject({ code: "INCOMPATIBLE" });
+      template.phaseRules = defaultPhaseRules(template);
+      template.completion.button = "save";
+      await expect(f.invoke(page, input(a, "submit", 0, "错误按钮"), session()))
+        .rejects.toMatchObject({ code: "FORBIDDEN" });
+      template.completion.button = "submit";
       expect(await f.read(page, a)).toEqual({ notes: "", recordRevision: 0, needsFollowUp: false });
       const first = input(a, "save", 0, "草稿秘密");
       expect(await f.invoke(page, first, session())).toMatchObject({

@@ -19,7 +19,7 @@ import {
 } from "./followup-contracts.js";
 import { createLifecycle, lockTask, settlement, type Receipt, type Tx } from "./followup-lifecycle.js";
 import { failedTargets } from "./execution-progress.js";
-import { mapFollowup } from "./template-operations.js";
+import { mapFollowup, submission, validatePhaseRules } from "./template-operations.js";
 
 type Account = Parameters<ManagementDeps["recipients"]>[0];
 type Access = (actor: Subject, accountId: string) => Promise<Account>;
@@ -372,6 +372,9 @@ export function createFollowups(
         !Check(FollowupTemplate, template) ||
         !compatibleForm(registered, template)
       )
+        throw new MudError("FORBIDDEN");
+      validatePhaseRules(template);
+      if (submission(template).button !== template.completion.button)
         throw new MudError("FORBIDDEN");
       const [prior] = await db.select().from(receipts).where(identity(tenantId, invocationId));
       let row = prior;

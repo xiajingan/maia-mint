@@ -1,11 +1,14 @@
 import { test, expect, vi } from "vitest";
 import Fastify from "fastify";
-import { latestTemplate } from "../src/mint/execution-management.js";
+import { Check } from "typebox/value";
+import { latestTemplate, FollowupTemplate, Template } from "../src/mint/execution-management.js";
 import { registerTemplateOperations } from "../src/mint/template-routes.js";
 import { safeError } from "../src/http/errors.js";
 import { MudError } from "../src/domain/errors.js";
 import { phaseComponents, orderedComponents, validateTemplate, validateTemplateSnapshot, defaultBindingTemplate } from "../src/mint/execution-template.js";
-import { followupTemplate, mapFollowup, dynamicSources, formValues, catalog } from "../src/mint/template-operations.js";
+import {
+  followupTemplate, mapFollowup, dynamicSources, formValues, catalog, defaultPhaseRules, submission,
+} from "../src/mint/template-operations.js";
 
 test("目录要求本空间使用权，Sage 与技能使用同一份无凭据契约", async () => {
   const app = Fastify();
@@ -25,6 +28,17 @@ test("目录要求本空间使用权，Sage 与技能使用同一份无凭据契
     expect(assertUse).toHaveBeenCalledTimes(2);
     expect(catalog.components.map(c => c.type)).toEqual(["info", "contact", "text", "input", "checkbox", "button"]);
     expect(catalog.operations.every(op => op.inputs.every(p => p.description.trim()))).toBe(true);
+    expect(catalog.phaseConditions).toMatchObject([
+      { fact: "form.ready", purposes: ["customer_followup"] },
+      { fact: "content.ready", purposes: ["single_chat"] },
+      { fact: "contact.opened", purposes: ["single_chat", "customer_followup"], componentType: "contact" },
+    ]);
+    expect(catalog.completionReceipts).toMatchObject([
+      { receipt: "followup.submitted", purpose: "customer_followup", operationId: "mint.followup.submit", componentType: "button" },
+      { receipt: "chat.handoff", purpose: "single_chat", operationId: "stem.sidebar_draft", componentType: "text" },
+    ]);
+    for (const entry of [...catalog.phaseConditions, ...catalog.completionReceipts])
+      expect(entry.name.trim() && entry.description.trim()).toBeTruthy();
   } finally {
     await app.close();
   }
@@ -54,12 +68,108 @@ test("单聊和跟进共用信息阶段，人工与自动快照保留阶段和�
     for (const mode of ["manual", "select"]) {
       const snapshot = await latestTemplate({ resolveManual: resolve, resolve }, {}, definition === chat ? "25" : "34", definition === form, mode);
       expect(snapshot.components.slice(-5)).toEqual(info);
+      expect(snapshot.phaseRules).toEqual({
+        running: { match: "all", conditions: [{ fact: definition === chat ? "content.ready" : "form.ready" }] },
+        completed: definition === chat
+          ? { componentId: "body", receipt: "chat.handoff" }
+          : { componentId: "submit", receipt: "followup.submitted" },
+      });
+      expect(definition).not.toHaveProperty("phaseRules");
+      const schema = definition === chat ? Template : FollowupTemplate;
+      expect(Check(schema, snapshot)).toBe(true);
+      const legacy = { ...snapshot };
+      delete legacy.phaseRules;
+      expect(Check(schema, legacy)).toBe(true);
       validateTemplateSnapshot({ ...definition, mainAction: mode === "manual" ? null : definition.mainAction });
     }
   }
   expect(catalog.components.find(c => c.type === "info")).toMatchObject({
     description: expect.stringContaining("执行阶段"), outputs: [],
   });
+});
+
+function configuredForm() {
+  const t = custom();
+  t.components.at(-2).id = "finish";
+  t.bindings.at(-1).button = "finish";
+  t.sidebarOrder = t.components.map(c => c.id);
+  t.phaseRules = defaultPhaseRules(t);
+  t.phaseRules.running.conditions.push({ fact: "contact.opened", componentId: "contact" });
+  return t;
+}
+
+// TC-003
+test.each(["all", "any"])("执行条件 %s 按实例和用途冻结，提交回执与选中按钮一致", async match => {
+  const form = configuredForm();
+  const chat = {
+    name: "单聊", environment: "wecom", mainAction: { id: "26", version: 1 },
+    components: [form.components[0], { id: "message", type: "text", label: "正文", version: 1 }],
+  };
+  chat.phaseRules = defaultPhaseRules(chat);
+  chat.phaseRules.running.conditions.unshift({ fact: "contact.opened", componentId: "contact" });
+  for (const definition of [form, chat]) {
+    definition.phaseRules.running.match = match;
+    const resolve = async () => ({
+      definition, templateVersion: 1, manifestDigest: "a".repeat(64), actionId: definition.mainAction.id, actionVersion: 1,
+    });
+    for (const mode of ["manual", "select"]) {
+      const snapshot = await latestTemplate({ resolveManual: resolve, resolve }, {}, "44", definition === form, mode);
+      expect(Check(definition === form ? FollowupTemplate : Template, snapshot)).toBe(true);
+      expect(snapshot.phaseRules).toEqual(definition.phaseRules);
+      if (definition === form)
+        expect(snapshot.completion).toEqual({ button: "finish", receipt: "followup.submitted" });
+      else expect(snapshot.phaseRules.completed).toEqual({ componentId: "message", receipt: "chat.handoff" });
+    }
+    definition.phaseRules.running.conditions = [{ fact: "contact.opened", componentId: "contact" }];
+    validateTemplateSnapshot(definition);
+  }
+  chat.phaseRules.completed.componentId = "contact";
+  expect(() => validateTemplate(chat, false)).toThrow();
+  chat.phaseRules = form.phaseRules;
+  expect(() => validateTemplate(chat, false)).toThrow();
+});
+
+test("拒绝空、重复、跨用途、越权或无效实例条件，绑定模板禁止阶段规则", () => {
+  const def = configuredForm();
+  const binding = { ...defaultBindingTemplate(), phaseRules: def.phaseRules };
+  for (const draft of [false, true]) expect(() => validateTemplate(binding, true, draft)).toThrow();
+  const [system, opened] = def.phaseRules.running.conditions;
+  for (const conditions of [
+    [], [system, system], [opened, opened], [{ fact: "content.ready" }], [{ fact: "free.script" }],
+    [{ ...system, componentId: "contact" }], [{ fact: "contact.opened" }],
+    [{ ...opened, componentId: "removed" }], [{ ...opened, componentId: "reply" }],
+    [{ ...system, script: "anything" }],
+  ]) {
+    const t = configuredForm();
+    t.phaseRules.running.conditions = conditions;
+    expect(() => validateTemplate(t, false)).toThrow();
+    expect(() => validateTemplateSnapshot(t)).toThrow();
+  }
+  def.phaseRules.running.match = "none";
+  expect(() => validateTemplate(def, false)).toThrow();
+});
+
+test("草稿可暂缺操作，发布、执行与提交不能用保存、悬空引用或别的业务回执", () => {
+  const draft = configuredForm();
+  draft.bindings.pop();
+  validateTemplate(draft, false, true);
+  expect(() => validateTemplate(draft, false)).toThrow();
+  for (const completed of [
+    { componentId: "save", receipt: "followup.saved" },
+    { componentId: "save", receipt: "followup.submitted" },
+    { componentId: "removed", receipt: "followup.submitted" },
+    { componentId: "reply", receipt: "chat.handoff" },
+    { componentId: "finish", receipt: "chat.handoff" },
+  ]) {
+    const t = configuredForm();
+    t.phaseRules.completed = completed;
+    expect(() => validateTemplate(t, false)).toThrow();
+    expect(() => validateTemplateSnapshot(t)).toThrow();
+    expect(() => submission(t)).toThrow();
+  }
+  const duplicate = configuredForm();
+  duplicate.bindings[0].operation = duplicate.bindings[1].operation;
+  expect(() => validateTemplate(duplicate, false)).toThrow();
 });
 
 // TC-003

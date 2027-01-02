@@ -1,6 +1,9 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
-import { ExecutionComponentSchema, FormBindingSchema, type ExecutionTemplateDefinition as Definition } from "./template-definition.js";
+import {
+  CompletionReceiptSchema, ExecutionComponentSchema, FormBindingSchema, PhaseFactSchema,
+  PhaseRulesSchema, type PhaseRules, type ExecutionTemplateDefinition as Definition,
+} from "./template-definition.js";
 import { MudError } from "../domain/errors.js";
 import catalog from "./template-catalog.json" with { type: "json" };
 
@@ -10,7 +13,21 @@ const parameter = {
   type: Type.Union([Type.Literal("boolean"), Type.Literal("string")]),
   description: Type.String(),
 };
+const purpose = Type.Union([Type.Literal("single_chat"), Type.Literal("customer_followup")]);
+const description = Type.String({ minLength: 1 });
+const phaseConditions = Type.Array(Type.Object({
+  fact: PhaseFactSchema, name: description, description,
+  purposes: Type.Array(purpose, { minItems: 1, uniqueItems: true }),
+  componentType: Type.Optional(Type.Literal("contact")),
+}, strict), { minItems: 3, uniqueItems: true });
+const completionReceipts = Type.Array(Type.Object({
+  receipt: CompletionReceiptSchema, name: description, description, purpose,
+  componentType: Type.Union([Type.Literal("button"), Type.Literal("text")]),
+  operationId: Type.Union([Type.Literal("mint.followup.submit"), Type.Literal("stem.sidebar_draft")]),
+}, strict), { minItems: 2, uniqueItems: true });
 export const CatalogSchema = Type.Object({
+  phaseConditions: Type.Optional(phaseConditions),
+  completionReceipts: Type.Optional(completionReceipts),
   components: Type.Array(Type.Object({
     type: ExecutionComponentSchema.properties.type,
     environment: Type.Literal("wecom"),
@@ -32,7 +49,15 @@ export const CatalogSchema = Type.Object({
     }, strict)),
   }, strict)),
 }, strict);
-if (!Check(CatalogSchema, catalog)) throw new Error("Invalid template authoring catalog");
+if (!Check(CatalogSchema, catalog) || !Check(phaseConditions, catalog.phaseConditions) ||
+    !Check(completionReceipts, catalog.completionReceipts) ||
+    new Set(catalog.phaseConditions.map(c => c.fact)).size !== catalog.phaseConditions.length ||
+    new Set(catalog.completionReceipts.map(c => c.receipt)).size !== catalog.completionReceipts.length ||
+    catalog.completionReceipts.some(r => r.purpose === "customer_followup"
+      ? r.componentType !== "button" || !catalog.operations.some(o =>
+          o.id === r.operationId && o.purpose === r.purpose && o.receipt === r.receipt && o.eligibleForCompletion)
+      : r.componentType !== "text" || r.operationId !== "stem.sidebar_draft" || r.receipt !== "chat.handoff"))
+  throw new Error("Invalid template authoring catalog");
 export { catalog };
 
 function incompatible(): never {
@@ -95,13 +120,71 @@ export function validateForm(def: Definition, draft: boolean) {
   }
   if (ends !== 1) incompatible();
 }
-// The registered write contract decides which receipt advances the target.
-// A template editor cannot designate a save or an arbitrary button as final.
-export function submission(def: Pick<Definition, "bindings">) {
-  const entries = def.bindings?.filter(b => catalog.operations.some(op =>
-    op.id === b.operation.id && op.eligibleForCompletion && op.receipt === "followup.submitted"));
-  if (entries?.length !== 1) incompatible();
-  return { button: entries[0]!.button, receipt: "followup.submitted" as const };
+type PhaseSource = Pick<Definition, "components" | "bindings" | "purpose" | "phaseRules">;
+
+// A contact click may affect display. Only a registered business receipt can
+// complete the item, and it must belong to this template's own component.
+function completionSource(def: PhaseSource): PhaseRules["completed"] {
+  if (def.purpose === "customer_followup") {
+    const entries = def.bindings?.filter(b => catalog.operations.some(op =>
+      op.id === b.operation.id && op.purpose === def.purpose && op.eligibleForCompletion &&
+      op.receipt === "followup.submitted"));
+    const button = entries?.[0]?.button;
+    if (!button || entries?.length !== 1 ||
+        !def.components.some(c => c.id === button && c.type === "button" && c.action === "invoke"))
+      incompatible();
+    return { componentId: button, receipt: "followup.submitted" };
+  }
+  const body = def.components.filter(c => c.type === "text");
+  if (body.length !== 1) incompatible();
+  return { componentId: body[0]!.id, receipt: "chat.handoff" };
+}
+
+// Derive defaults for legacy publications without editing their signed payload.
+export function defaultPhaseRules(def: PhaseSource): PhaseRules {
+  const fact = def.purpose === "customer_followup" ? "form.ready" : "content.ready";
+  return {
+    running: { match: "all", conditions: [{ fact }] },
+    completed: completionSource(def),
+  };
+}
+
+export function validatePhaseRules(def: PhaseSource, draft = false) {
+  const rules = def.phaseRules;
+  if (!rules) return;
+  if (!Check(PhaseRulesSchema, rules)) throw new MudError("INVALID_INPUT");
+  const use = def.purpose ?? "single_chat";
+  const seen = new Set<string>();
+  for (const { fact, componentId } of rules.running.conditions) {
+    const condition = catalog.phaseConditions.find(c => c.fact === fact && c.purposes.includes(use));
+    if (!condition || seen.has(fact)) incompatible();
+    seen.add(fact);
+    if (condition.componentType) {
+      if (!componentId || !def.components.some(c => c.id === componentId && c.type === condition.componentType))
+        incompatible();
+    } else if (componentId !== undefined) incompatible();
+  }
+  const { componentId, receipt } = rules.completed;
+  const completion = catalog.completionReceipts.find(r => r.receipt === receipt && r.purpose === use);
+  const part = def.components.find(c => c.id === componentId);
+  if (!completion || (part && part.type !== completion.componentType)) incompatible();
+  if (draft) {
+    // Authors may still be wiring the selected button. A save is never eligible.
+    if (def.bindings?.some(b => b.button === componentId && b.operation.id !== completion.operationId))
+      incompatible();
+    return;
+  }
+  const expected = completionSource(def);
+  if (expected.componentId !== componentId || expected.receipt !== receipt) incompatible();
+}
+
+export function submission(def: PhaseSource) {
+  const expected = completionSource(def);
+  const selected = def.phaseRules?.completed ?? expected;
+  if (selected.receipt !== "followup.submitted" || expected.receipt !== selected.receipt ||
+      selected.componentId !== expected.componentId)
+    incompatible();
+  return { button: selected.componentId, receipt: selected.receipt };
 }
 function field(values: Record<string, unknown>, ref: string) {
   const [id, key] = ref.split(".");
