@@ -21,6 +21,16 @@ export function orderedComponents<T extends { id: string }>(
   return visible;
 }
 
+// The navigation endpoint only needs the preparing state. The live endpoint
+// also needs completion hints to render a confirmed receipt before the next poll.
+export function phaseComponents<T extends { type: string; phases?: readonly string[] }>(
+  template: { components: T[] }, live: boolean,
+): T[] {
+  if (live) return template.components;
+  return template.components.filter(c =>
+    c.type === "contact" || c.type === "info" && c.phases?.includes("preparing"));
+}
+
 export const bindingTemplateId = "33";
 
 export function defaultBindingTemplate(): Template {
@@ -82,8 +92,7 @@ function validateDefinition(template: Template, binding: boolean, draft: boolean
     if (part.type === "info") continue;
     const phases = part.phases;
     if (template.purpose !== "customer_followup" || part.type === "contact" ||
-        !(phases.length === 1 && phases[0] === "running" ||
-          phases.length === 2 && phases[0] === "preparing" && phases[1] === "running"))
+        phases.length !== 1 || phases[0] !== "running")
       throw new MudError("INCOMPATIBLE");
   }
   const sidebar = orderedComponents(template, true);

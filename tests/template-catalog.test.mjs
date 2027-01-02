@@ -4,7 +4,7 @@ import { latestTemplate } from "../src/mint/execution-management.js";
 import { registerTemplateOperations } from "../src/mint/template-routes.js";
 import { safeError } from "../src/http/errors.js";
 import { MudError } from "../src/domain/errors.js";
-import { orderedComponents, validateTemplate, validateTemplateSnapshot, defaultBindingTemplate } from "../src/mint/execution-template.js";
+import { phaseComponents, orderedComponents, validateTemplate, validateTemplateSnapshot, defaultBindingTemplate } from "../src/mint/execution-template.js";
 import { followupTemplate, mapFollowup, dynamicSources, formValues, catalog } from "../src/mint/template-operations.js";
 
 test("目录要求本空间使用权，Sage 与技能使用同一份无凭据契约", async () => {
@@ -63,6 +63,16 @@ test("单聊和跟进共用信息阶段，人工与自动快照保留阶段和�
 });
 
 // TC-003
+test("准备阶段只给联系人和明确配置的只读信息，入口配置不再屏蔽阶段", () => {
+  const t = custom();
+  const hints = ["preparing", "running", "completed"].map(phase => ({
+    id: phase, type: "info", field: "execution_phase", phases: [phase], version: 1, label: phase,
+  }));
+  t.components.push(...hints);
+  expect(phaseComponents(t, false)).toEqual([t.components.find(c => c.type === "contact"), hints[0]]);
+  expect(phaseComponents(t, true)).toEqual(t.components);
+});
+
 test("跟进控件须覆盖执行中，禁止阶段与仅目标客户叠加及信息值提交", () => {
   const t = custom();
   const hint = { id: "hint", field: "execution_phase", type: "info", label: "已完成", version: 1, phases: ["completed"] };
@@ -79,12 +89,12 @@ test("跟进控件须覆盖执行中，禁止阶段与仅目标客户叠加及�
       rejects({ ...c, phases: ["running"] });
       continue;
     }
-    for (const phases of [["running"], ["preparing", "running"]]) {
+    for (const phases of [["running"]]) {
       c.phases = phases;
       validateTemplate(t, false);
       expect(() => validateTemplate({ ...t, targetOnly: [c.id] }, false, true)).toThrow();
     }
-    for (const phases of [["preparing"], ["completed"], ["running", "completed"], ["running", "preparing"]])
+    for (const phases of [["preparing", "running"], ["preparing"], ["completed"], ["running", "completed"], ["running", "preparing"]])
       rejects({ ...c, phases });
   }
   expect(() => validateTemplate({ ...t, targetOnly: ["hint"] }, false)).toThrow();
