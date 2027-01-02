@@ -128,7 +128,7 @@ export function registerAccountTasks(
     accountPath + "/execution/interaction",
     {
       ...options,
-      bodyLimit: 2048,
+      bodyLimit: 98304,
       validatorCompiler: ({ schema }) => formValidator.compile(schema),
       schema: {
         operationId: "confirmComponentInteraction",

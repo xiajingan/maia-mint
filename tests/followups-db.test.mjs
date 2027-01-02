@@ -61,6 +61,8 @@ function fixture(pool) {
   const {components,bindings,name,purpose}=definition;
   const completion = submission(definition);
   const template = {components,bindings,completion,name,purpose,mode:"manual",templateId:"35",templateVersion:1,manifestDigest};
+  const chat={ name:"单聊", environment:"wecom", mainAction:{id:"26",version:1},
+    components:["contact","text"].map(type => ({ id:type, label:type, type, version:1 })) };
   const resolve=async(_, pin)=>pin.id === "35" ? {definition,templateVersion:1,manifestDigest} : undefined;
   const targets = new Map(),
     grants = new Map(),
@@ -129,10 +131,9 @@ function fixture(pool) {
       next,
       stem,
       assets: {
-        resolveManual:resolve,resolveManualStarted:resolve,
+        resolveManual:async (actor,pin)=>pin.id==="25" ? {definition:chat,templateVersion:1,manifestDigest} : resolve(actor,pin),resolveManualStarted:resolve,
         resolve:async () => ({
-          definition:{ name:"单聊", environment:"wecom", mainAction:{id:"26",version:1},
-            components:["contact","text"].map(type => ({ id:type, label:type, type, version:1 })) },
+          definition:chat,
           templateVersion:1, manifestDigest, actionId:"26", actionVersion:1,
         }),
       },

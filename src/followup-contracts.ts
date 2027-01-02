@@ -15,6 +15,7 @@ const form = {
   ...template,
   name: ExecutionTemplateDefinitionSchema.properties.name,
   phaseRules: ExecutionTemplateDefinitionSchema.properties.phaseRules,
+  focusPages: ExecutionTemplateDefinitionSchema.properties.focusPages,
   targetOnly: ExecutionTemplateDefinitionSchema.properties.targetOnly,
   requireFilled: ExecutionTemplateDefinitionSchema.properties.requireFilled,
   workbenchOrder: ExecutionTemplateDefinitionSchema.properties.workbenchOrder,
@@ -69,13 +70,24 @@ export const Redemption = Type.Object(
     requestId: uuid,
     invocationId: uuid,
     requestDigest: hash,
+    focusValues: Type.Optional(Type.Record(Type.String({
+      pattern: "^[a-zA-Z][a-zA-Z0-9_-]{0,47}\\.(value|checked)$",
+    }), Type.Union([
+      Type.String({ maxLength: 2000 }), Type.Boolean(),
+    ]), { ...strict, maxProperties: 12 })),
     operation: FormBindingSchema.properties.operation,
   },
   strict,
 );
 export type Authorization = Static<typeof Redemption>;
 export const Fields = Type.Object(
-  { notes: Type.String({ maxLength: 2000 }), needsFollowUp: Type.Boolean() },
+  {
+    notes: Type.String({ maxLength: 2000 }), needsFollowUp: Type.Boolean(),
+    advance: Type.Optional(Type.Object({
+      notes: Type.Optional(Type.String({ pattern: "^[a-zA-Z][a-zA-Z0-9_-]{0,47}\\.value$" })),
+      needsFollowUp: Type.Optional(Type.String({ pattern: "^[a-zA-Z][a-zA-Z0-9_-]{0,47}\\.checked$" })),
+    }, strict)),
+  },
   strict,
 );
 export const Accepted = Type.Object({ accepted: Type.Literal(true) }, strict);

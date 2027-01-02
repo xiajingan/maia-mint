@@ -5,9 +5,10 @@ import { latestTemplate, FollowupTemplate, Template } from "../src/mint/executio
 import { registerTemplateOperations } from "../src/mint/template-routes.js";
 import { safeError } from "../src/http/errors.js";
 import { MudError } from "../src/domain/errors.js";
+import { addTaskTemplates, focusTemplate } from "../src/mint/execution-template.js";
 import { phaseComponents, orderedComponents, validateTemplate, validateTemplateSnapshot, defaultBindingTemplate } from "../src/mint/execution-template.js";
 import {
-  followupTemplate, mapFollowup, dynamicSources, formValues, catalog, defaultPhaseRules, submission,
+  followupTemplate, mapFollowup, dynamicSources, formValues, catalog, defaultPhaseRules, submission, focusSources,
 } from "../src/mint/template-operations.js";
 
 test("目录要求本空间使用权，Sage 与技能使用同一份无凭据契约", async () => {
@@ -317,4 +318,192 @@ test("新任务拒绝无动作旧模板，未绑定终端仍用本人执行且�
   for (const executor of ["manual", "select"])
     await expect(select(executor)).rejects.toMatchObject({ code: "INCOMPATIBLE" });
   expect(assets.resolve).not.toHaveBeenCalled();
+});
+function focusChat() {
+  return {
+    environment: "wecom", name: "单聊", mainAction: { id: "26", version: 1 },
+    components: [
+      { id: "who", type: "contact", version: 1, label: "打开" },
+      { id: "body", type: "text", version: 1, label: "正文", source: "task.text" },
+      { id: "fill", type: "button", version: 1, label: "填入", action: "fill", source: "body.content" },
+    ],
+    focusPages: [
+      { id: "p1", componentIds: ["who"], advance: [{ componentId: "who", on: "success" }] },
+      { id: "p2", componentIds: ["body", "fill"], advance: [] },
+    ],
+  };
+}
+
+test("焦点目录和单聊模板仅接受登记的事件、用途和正文来源", () => {
+  validateTemplate(focusChat(), false);
+  expect(catalog.focusEvents.map(e => e.on)).toEqual(["click", "success"]);
+  expect(catalog.componentActions.find(c => c.action === "next").events).toEqual(["click"]);
+  const t = focusChat();
+  for (const source of ["who.content", "body.label", "body", "ghost.content", "task.url"]) {
+    t.components[2].source = source;
+    expect(() => validateTemplate(t, false)).toThrow();
+  }
+});
+
+test("原始预置只在新任务解析时派生焦点页，手动与终端都保留原摘要", async () => {
+  const templates = new Map();
+  addTaskTemplates((id, _kind, _version, definition) => templates.set(id, definition));
+  for (const id of ["25", "34"]) {
+    const definition = templates.get(id);
+    const original = structuredClone(definition);
+    const focused = focusTemplate(id, definition);
+    const form = id === "34";
+    expect(focused.focusPages.map(p => p.componentIds)).toEqual(form
+      ? [["contact"], ["notes", "follow", "save", "submit"], ["done"]]
+      : [["who"], ["message", "body"]]);
+    expect(focused.focusPages[0].advance).toEqual([{ componentId: form ? "contact" : "who", on: "success" }]);
+    expect(focusTemplate(id, focused)).toBe(focused);
+    const resolve = async () => ({ definition, templateVersion: 1, manifestDigest: "c".repeat(64),
+      actionId: definition.mainAction.id, actionVersion: 1 });
+    for (const mode of ["manual", "select"]) {
+      const snapshot = await latestTemplate({ resolveManual: resolve, resolve }, {}, id, form, mode);
+      expect(Check(form ? FollowupTemplate : Template, snapshot)).toBe(true);
+      expect(snapshot).toMatchObject({ focusPages: focused.focusPages, manifestDigest: "c".repeat(64) });
+      expect(snapshot.phaseRules).toBeUndefined();
+      if (form) expect(snapshot.completion).toEqual({ button: "submit", receipt: "followup.submitted" });
+    }
+    expect(definition).toEqual(original);
+    expect(focusTemplate(id, { ...definition, name: "自定义" }).focusPages).toBeUndefined();
+    const updated = { ...definition, mainAction: { ...definition.mainAction, version: 2 } };
+    expect(focusTemplate(id, updated)).toEqual({ ...focused, mainAction: updated.mainAction });
+    expect(focusTemplate(id, { ...updated, mainAction: { id: "99", version: 2 } })).not.toHaveProperty("focusPages");
+    const resolveUpdated = async () => ({ ...await resolve(), definition: updated, actionVersion: 2 });
+    const snapshot = await latestTemplate({ resolveManual: resolveUpdated, resolve: resolveUpdated }, {}, id, form, "select");
+    expect(snapshot).toMatchObject({ focusPages: focused.focusPages, actionVersion: 2 });
+  }
+  expect(() => validateTemplate({ ...defaultBindingTemplate(), focusPages: focusChat().focusPages }, true, true)).toThrow();
+});
+
+function focusForm() {
+  const t = focusTemplate("34", followupTemplate());
+  t.components.push({ id: "go", type: "button", action: "next", version: 1, label: "下一页" });
+  const [open, edit, done] = t.focusPages;
+  t.focusPages = [open, { ...edit, componentIds: ["notes", "follow", "save", "go"], advance: [
+    { componentId: "save", on: "success" }, { componentId: "go", on: "click" },
+  ] }, { id: "confirm", componentIds: ["submit"], advance: edit.advance }, done];
+  return t;
+}
+
+test("页面独立排序，同页多触发和跨页输入可发布，空页或缺项只能保留草稿", () => {
+  const t = focusForm();
+  t.components.reverse();
+  validateTemplate(t, false);
+  expect(submission(t)).toEqual({ button: "submit", receipt: "followup.submitted" });
+  t.focusPages.unshift({ id: "extra", componentIds: [], advance: [] });
+  validateTemplate(t, false, true);
+  expect(() => validateTemplate(t, false)).toThrow();
+  t.focusPages.shift();
+  t.bindings[0].inputs.notes = "";
+  validateTemplate(t, false, true);
+  expect(() => validateTemplate(t, false)).toThrow();
+});
+
+test("发布和执行拒绝跨页重复、前进越界、回读后页、混用布局和不匹配的动作", () => {
+  for (const change of [
+    t => t.components.find(c => c.id === "notes").required = false,
+    t => t.components.find(c => c.id === "go").action = "reset",
+    t => t.focusPages[1].id = "p1",
+    t => t.focusPages[1].componentIds.push("contact"),
+    t => t.focusPages[1].componentIds.pop(),
+    t => t.focusPages[1].componentIds[0] = "deleted",
+    t => t.focusPages[0].advance.length = 0,
+    t => t.focusPages.at(-1).advance.push({ componentId: "done", on: "click" }),
+    t => t.focusPages[1].advance[1].on = "success",
+    t => t.focusPages[1].advance.pop(),
+    t => t.focusPages[1].advance.push({ componentId: "save", on: "click" }),
+    t => t.focusPages[1].advance[0].componentId = "contact",
+    t => t.focusPages[1].advance[0].componentId = "notes",
+    t => t.focusPages[2].componentIds.push(t.focusPages[1].componentIds.shift()),
+    t => t.focusPages[2].componentIds.push(t.focusPages[1].componentIds.splice(1, 1)[0]),
+    t => t.phaseRules = defaultPhaseRules(t),
+    t => t.workbenchOrder = ["contact"],
+    t => t.targetOnly = ["save"],
+    t => t.components[1].phases = ["running"],
+    t => t.components[1].source = "task.text",
+    t => t.bindings[1].operation.id = "mint.followup.save",
+  ]) {
+    const t = focusForm();
+    change(t);
+    expect(() => validateTemplate(t, false), change.toString()).toThrow();
+    expect(() => validateTemplateSnapshot(t), change.toString()).toThrow();
+  }
+});
+
+test("跟进填入只可取本页或前页的固定文本，展示本身不触发操作", () => {
+  const t = focusForm();
+  const text = { id: "phrase", type: "text", label: "问候", content: "您好", version: 1 };
+  const fill = { id: "fill", type: "button", action: "fill", label: "填入聊天框", version: 1, source: "phrase.content" };
+  t.components.push(text, fill);
+  t.focusPages[1].componentIds.push(text.id);
+  t.focusPages[2].componentIds.push(fill.id);
+  validateTemplate(t, false);
+  fill.source = "task.text";
+  expect(() => validateTemplate(t, false)).toThrow();
+  fill.source = "phrase.content";
+  t.focusPages[3].componentIds.push(t.focusPages[1].componentIds.pop());
+  expect(() => validateTemplate(t, false)).toThrow();
+});
+
+test("不能通过其他触发跳过单聊开聊、填入或跟进提交", () => {
+  for (const [t, index] of [[focusChat(), 0], [focusChat(), 1], [focusForm(), 2]]) {
+    const page = t.focusPages[index];
+    if (!page.advance.length) {
+      t.components.push({ id: "end", type: "info", field: "customer", label: "客户", version: 1 });
+      t.focusPages.push({ id: "end", componentIds: ["end"], advance: [] });
+      page.advance.push({ componentId: "fill", on: "click" });
+    }
+    validateTemplate(t, false);
+    t.components.push({ id: "skip", type: "button", action: "next", label: "跳过", version: 1 });
+    page.componentIds.push("skip");
+    page.advance.push({ componentId: "skip", on: "click" });
+    validateTemplate(t, false, true);
+    expect(() => validateTemplate(t, false)).toThrow();
+    expect(() => validateTemplateSnapshot(t)).toThrow();
+  }
+  const shared = focusChat();
+  const [start, end] = shared.focusPages;
+  start.componentIds.push("fill");
+  end.componentIds = ["body"];
+  shared.components.at(-1).source = "task.text";
+  expect(() => validateTemplate(shared, false)).toThrow();
+  start.advance = [{ componentId: "fill", on: "success" }];
+  validateTemplate(shared, false);
+});
+
+test("仅成功前进的保存回传后页需要的动态来源，既有值必须原样匹配", () => {
+  const t = focusForm();
+  const [save, submit] = t.bindings;
+  const input = { notes: { value: " 原值 " }, follow: { checked: false } };
+  const frozen = { "notes.value": " 原值 ", "follow.checked": false };
+  expect(focusSources(t, save, input)).toEqual(save.inputs);
+  t.focusPages[1].advance[0].on = "click";
+  expect(focusSources(t, save, input)).toBeUndefined();
+  expect(focusSources(t, submit, input, frozen)).toBeUndefined();
+  for (const invalid of [undefined, {}, { ...frozen, "notes.value": "原值" }, { ...frozen, "follow.checked": true }])
+    expect(() => focusSources(t, submit, input, invalid)).toThrow();
+});
+
+test("页面路径需要额外导航或跨页输入时可以人工执行，创建和刷新自动任务均拒绝", async () => {
+  const chat = focusChat();
+  chat.components.push({ id: "next", type: "button", action: "next", version: 1, label: "继续" });
+  chat.focusPages.splice(1, 0, { id: "extra", componentIds: ["next"], advance: [{ componentId: "next", on: "click" }] });
+  for (const definition of [focusForm(), chat]) {
+    const resolve = async () => ({ definition, templateVersion: 1, manifestDigest: "a".repeat(64),
+      actionId: definition.mainAction.id, actionVersion: 1 });
+    const sign = vi.fn(resolve);
+    const select = mode => latestTemplate({ resolveManual: resolve, resolve: sign }, {}, "99", !!definition.purpose, mode);
+    await expect(select("manual")).resolves.toMatchObject({ focusPages: definition.focusPages });
+    await expect(select("select")).rejects.toMatchObject({ code: "INCOMPATIBLE" });
+    expect(sign).not.toHaveBeenCalled();
+    const beforeUpdate = definition.purpose ? focusTemplate("34", followupTemplate()) : focusChat();
+    const resolveManual = async () => ({ ...await resolve(), definition: beforeUpdate });
+    await expect(latestTemplate({ resolveManual, resolve: sign }, {}, "99", !!definition.purpose, "select"))
+      .rejects.toMatchObject({ code: "INCOMPATIBLE" });
+    expect(sign).toHaveBeenCalledTimes(1);
+  }
 });

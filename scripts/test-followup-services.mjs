@@ -15,6 +15,7 @@ import { terminals } from "../../maia-stem/dist/schema.js";
 import { graph, addSystem } from "../../maia-mud/dist/domain/action-graph.js";
 import { verifiedBundle } from "../../maia-mud/dist/domain/work-package.js";
 import { executionStore } from "../../maia-stem/dist/execution-store.js";
+import { terminalTemplate } from "../../maia-stem/dist/execution-protocol.js";
 import { createManagement } from "../../maia-mud/dist/mint/execution-management.js";
 import { registerTaskRoutes } from "../../maia-mud/dist/mint/task-routes.js";
 import { createTasks } from "../../maia-mud/dist/mint/tasks.js";
@@ -104,6 +105,15 @@ try {
   function publishedForm(templateVersion) {
     if (incompatible) throw new MudError("INCOMPATIBLE");
     const definition = followupTemplate();
+    if (templateVersion === 6) {
+      delete definition.workbenchOrder;
+      definition.focusPages = [
+        { id: "open", componentIds: ["contact"], advance: [{ componentId: "contact", on: "success" }] },
+        { id: "edit", componentIds: ["notes", "follow", "save"], advance: [{ componentId: "save", on: "success" }] },
+        { id: "confirm", componentIds: ["submit"], advance: [] },
+      ];
+      return { definition, templateVersion, manifestDigest: "6".repeat(64) };
+    }
     if (templateVersion >= 2) {
       definition.phaseRules = structuredClone(customRules);
       if (templateVersion === 5) definition.phaseRules.running.match = "all";
@@ -131,8 +141,10 @@ try {
   addSystem(state);
   let chatVersion = 1;
   let chatReads = 0;
+  let originalPresets = false;
   function manualChat(templateVersion) {
     const definition = structuredClone(state.versions.find(v => v.id === "25").definition);
+    if (originalPresets) return { definition, templateVersion, manifestDigest: "e".repeat(64) };
     definition.name = "本人单聊 " + templateVersion;
     definition.components.unshift({ id: "title", type: "info", field: "task_name", label: "任务名称", version: 1,
       phases: ["preparing"] });
@@ -154,7 +166,7 @@ try {
     sign(null, candidate.manifest, privateKey).toString("base64url"),
     publicKey,
   );
-  const delivery = {
+  let delivery = {
     definition: plan.version.definition,
     templateVersion: plan.version.version,
     manifestDigest: candidate.digest,
@@ -200,7 +212,7 @@ try {
         return delivery;
       },
       resolveStarted: async (_, id, revision, digest) => {
-        assert.deepEqual([id, revision, digest], ["34", delivery.templateVersion, candidate.digest]);
+        assert.deepEqual([id, revision, digest], ["34", delivery.templateVersion, delivery.manifestDigest]);
         return delivery;
       },
       resolveManualStarted: async (_, pin) =>
@@ -805,9 +817,117 @@ try {
     }
   }
   await completeChat(async () => assert.equal((await device.claim(header)).lease, null));
+  // Editing in one document and confirming in another must preserve only the
+  // values that the frozen binding consumes. A lost acknowledgement may be
+  // checked again with the original request, never replayed for another target.
+  currentRelease = 6;
+  const focusedTask = await publish(["31", "32"]);
+  const openFocused = async (page, item) => {
+    const trigger = {
+      ...base, pageId: page.pageId, host: page.host, executionId: item.executionId,
+      viewRevision: item.viewRevision, componentId: "contact", result: "success",
+      fromPageId: item.focusPageId, values: {},
+    };
+    assert.deepEqual(await transport.executions("interaction", trigger), { accepted: true });
+    await assert.rejects(transport.executions("interaction", trigger), { code: "CONFLICT" });
+  };
+  const p1 = await current();
+  assert.equal(p1.focusPageId, "open");
+  await assert.rejects(invoke(workbench, input(p1, "submit", 0, "绕过页面")), { code: "FORBIDDEN" });
+  await openFocused(workbench, p1);
+  const p2 = await current(sidebar);
+  assert.equal(p2.focusPageId, "edit");
+  const focusedSave = input(p2, "save", 0, "  前页记录  ");
+  suppressReceipt = true;
+  await assert.rejects(invoke(sidebar, focusedSave), { code: "RESULT_UNKNOWN" });
+  suppressReceipt = false;
+  assert.equal((await invoke(sidebar, focusedSave)).receipt, "followup.saved");
+  const p3 = await current();
+  assert.equal(p3.focusPageId, "confirm");
+  assert.deepEqual(p3.focusValues, { "notes.value": "  前页记录  ", "follow.checked": false });
+  assert.deepEqual(await management.followups.read(workbench, p3.executionId, p3),
+    { notes: "  前页记录  ", needsFollowUp: false, recordRevision: 1 });
+  await assert.rejects(invoke(workbench, input(p3, "submit", 1, "篡改记录")), { code: "CONFLICT" });
+  const retryView = await current();
+  assert.equal(retryView.focusPageId, "confirm");
+  assert.equal((await invoke(workbench, input(retryView, "submit", 1, "  前页记录  "))).receipt, "followup.submitted");
+  const other = await current();
+  assert.equal(other.focusPageId, "open");
+  assert.equal(other.recipientRef, "ref32");
+  assert.deepEqual(other.focusValues, {});
+  await openFocused(workbench, other);
+  const edit = await current();
+  assert.equal((await invoke(workbench, input(edit, "save", 0, "第二项"))).receipt, "followup.saved");
+  const confirm = await current(bPage);
+  await assert.rejects(invoke(sidebar, input(confirm, "submit", 1, "第二项")), { code: "FORBIDDEN" });
+  assert.equal((await invoke(bPage, input(confirm, "submit", 1, "第二项"))).receipt, "followup.submitted");
+  assert.equal(await current(), undefined);
+  assert.deepEqual((await request("GET", "/" + focusedTask.taskId)).items.map(i => i.followup.notes), ["前页记录", "第二项"]);
+  await queue.deliver(id => failed.push(id));
+
+  // The original preset is still signed as published. Only new registrations
+  // and their views receive the ordered pages.
+  originalPresets = true;
+  const originalState = { assets: [], versions: [] };
+  addSystem(originalState);
+  const originalPlan = graph(originalState, "11", { id: "34" });
+  const originalCandidate = originalPlan.packageFor("10");
+  delivery = {
+    definition: originalPlan.version.definition, templateVersion: originalPlan.version.version,
+    manifestDigest: originalCandidate.digest, actionId: originalPlan.executable.pin.id,
+    actionVersion: originalPlan.executable.pin.version,
+    bundle: verifiedBundle(originalCandidate,
+      sign(null, originalCandidate.manifest, privateKey).toString("base64url"), publicKey),
+    tracePlan: originalPlan.executable.trace,
+  };
+  const presetChat = await publish(["31"], { templateId: "25", text: "受限正文" });
+  const launch = async (page, step) => {
+    const scope = { ...base, pageId: page.pageId };
+    const claim = await acquireExecution(transport.executions, scope, step, randomUUID());
+    await confirmExecution(transport.executions, scope, { ...step, ...claim });
+  };
+  const contactView = await view();
+  assert.equal(contactView.focusPageId, "p1");
+  const chatItem = (await transport.executions("current", { ...base, host: workbench.host, pageId: workbench.pageId })).displayItem;
+  assert.deepEqual(terminalTemplate(chatItem.template).components, manualChat(chatVersion).definition.components);
+  await launch(workbench, contactView);
+  assert.equal((await view()).focusPageId, "p2");
+  assert.equal((await view()).text, "");
+  assert.equal((await view(wrong)).text, "");
+  const chatBody = await view(sidebar);
+  assert.equal(chatBody.text, "受限正文");
+  assert.equal(chatBody.componentId, "body");
+  await launch(sidebar, chatBody);
+  assert.equal(await view(), null);
+  await queue.deliver(id => failed.push(id));
+  assert.equal((await request("GET", "/" + presetChat.taskId)).status, "completed");
+
+  account.terminalId = "13";
+  const presetForm = await publish(["31"], { templateId: "34" });
+  const { lease: presetLease } = await device.claim(header);
+  assert.equal(presetLease.taskId, presetForm.taskId);
+  assert.equal(presetLease.template.manifestDigest, delivery.manifestDigest);
+  assert.deepEqual(presetLease.bundle, delivery.bundle);
+  assert.deepEqual(presetLease.template.components, delivery.definition.components);
+  assert.equal(presetLease.template.focusPages, undefined);
+  const presetReceipt = {
+    taskId: presetLease.taskId, todoId: presetLease.todoId, executionId: presetLease.executionId, attemptId: presetLease.attemptId,
+    dispatchSeq: presetLease.dispatchSeq, leaseToken: presetLease.leaseToken,
+  };
+  await device.start(header, presetReceipt);
+  const presetStart = await current();
+  assert.equal(presetStart.focusPageId, "p1");
+  await openFocused(workbench, presetStart);
+  const presetEdit = await current();
+  assert.equal(presetEdit.focusPageId, "p2");
+  await invoke(workbench, input(presetEdit, "submit", 0, notes));
+  await device.result(header, { ...presetReceipt, outcome: "succeeded" });
+  await queue.deliver(id => failed.push(id));
+  assert.equal((await request("GET", "/" + presetForm.taskId)).status, "completed");
+  assert.equal(await view(), null);
   assert.deepEqual(failed, []);
   console.log(
-    "Mint / Stem 无主动作模板拒绝新建、未关联终端人工单聊与跟进、人工抢先提交与队列释放、匹配侧栏写入、自动跟进、签名投影、换版、撤权、取消、回执恢复、到期、部分完成和事件确认通过",
+    "Mint / Stem 跨端焦点、前页冻结字段、预置签名投影、单聊与跟进、人工与自动互斥、换版、撤权、取消、回执恢复、到期、部分完成和事件确认通过",
   );
 } finally {
   await Promise.allSettled([mint.close(), stem?.close()]);

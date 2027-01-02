@@ -19,7 +19,8 @@ import {
 } from "./followup-contracts.js";
 import { createLifecycle, lockTask, settlement, type Receipt, type Tx } from "./followup-lifecycle.js";
 import { failedTargets } from "./execution-progress.js";
-import { mapFollowup, submission, validatePhaseRules } from "./template-operations.js";
+import { focusSources, mapFollowup, submission, validatePhaseRules } from "./template-operations.js";
+import { validateTemplateSnapshot } from "./execution-template.js";
 
 type Account = Parameters<ManagementDeps["recipients"]>[0];
 type Access = (actor: Subject, accountId: string) => Promise<Account>;
@@ -45,7 +46,7 @@ export function createFollowups(
   open: (row: typeof todos.$inferSelect) => Promise<Registration>,
 ) {
   const { db, records, stem } = d;
-  const lifecycle = createLifecycle(d);
+  const lifecycle = createLifecycle(d, receiptBody);
   let access: Access | undefined;
   async function account(actor: Subject, s: Registration) {
     if (!access) throw new MudError("UNAVAILABLE");
@@ -129,7 +130,8 @@ export function createFollowups(
     return { s, template: s.template, target, actor, a };
   }
   async function verifyRead({ s, actor, target, a }: Awaited<ReturnType<typeof context>>) {
-    if (!("purpose" in s.template) || s.template.mode !== "manual") throw new MudError("FORBIDDEN");
+    if (!("purpose" in s.template) || s.template.mode !== "manual" || s.template.focusPages)
+      throw new MudError("FORBIDDEN");
     const asset = await d.assets.resolveManualStarted(actor, {
       id: s.template.templateId,
       version: s.template.templateVersion,
@@ -145,6 +147,23 @@ export function createFollowups(
       purpose(String(row.tenantId), String(row.todoId), String(row.lineId), row.revision),
       Fields,
     );
+  }
+  async function receiptBody(row: Receipt) {
+    const body = settlement(row);
+    if (row.receipt !== "followup.saved") return body;
+    // Recovery can only reuse this exact draft revision. Never send a later
+    // edit, a submitted record or data removed on cancellation/expiry.
+    const [draft] = await db.select().from(entries).where(and(
+      eq(entries.tenantId, row.tenantId), eq(entries.todoId, row.todoId),
+      eq(entries.lineId, row.lineId), eq(entries.revision, row.recordRevision),
+    ));
+    if (!draft || draft.submittedAt !== null) return body;
+    const { notes, needsFollowUp, advance } = await decrypt(draft);
+    if (!advance) return body;
+    return { ...body, values: {
+      ...(advance.notes && { [advance.notes]: notes }),
+      ...(advance.needsFollowUp && { [advance.needsFollowUp]: needsFollowUp }),
+    } };
   }
   async function read(page: PageScope, executionId: string, authorized?: CurrentForm) {
     const checked = await context(page, executionId, authorized);
@@ -168,13 +187,13 @@ export function createFollowups(
       return entry;
     });
     if (result === null) throw new MudError("CONFLICT");
-    const fields = result ? await decrypt(result) : { notes: "", needsFollowUp: false };
+    const { notes, needsFollowUp } = result ? await decrypt(result) : { notes: "", needsFollowUp: false };
     await account(actor, s);
     if ("expiresAt" in s && s.expiresAt !== undefined && s.expiresAt <= Date.now())
       throw new MudError("CONFLICT");
     return {
       recordRevision: result?.revision ?? 0,
-      ...fields,
+      notes, needsFollowUp,
       ...("expiresAt" in s && { expiresAt: s.expiresAt }),
     };
   }
@@ -318,7 +337,7 @@ export function createFollowups(
   async function reconcile(auth: Authorization) {
     // 与提交持同一把待办锁。若原调用尚未落库，用拒绝回执永久封闭迟到的提交。
     const id = BigInt(await d.next());
-    return settlement(await db.transaction((tx) => record(tx, auth, id)));
+    return receiptBody(await db.transaction((tx) => record(tx, auth, id)));
   }
   async function invoke(page: PageScope, input: FormInput, sessionExpiresAt: number) {
     if (!Number.isSafeInteger(sessionExpiresAt) || sessionExpiresAt <= Date.now())
@@ -329,7 +348,6 @@ export function createFollowups(
       await db.transaction((tx) => lockTask(tx, BigInt(s.todoId)));
       throw new MudError("CONFLICT");
     }
-    if (page.host !== "sidebar") throw new MudError("FORBIDDEN");
     const { executionId, viewRevision, recordRevision, buttonId, requestId } = input;
     const requestDigest = digest(
       JSON.stringify([
@@ -373,7 +391,19 @@ export function createFollowups(
         !compatibleForm(registered, template)
       )
         throw new MudError("FORBIDDEN");
-      validatePhaseRules(template);
+      if (template.focusPages) {
+        validateTemplateSnapshot({
+          name: template.name, environment: "wecom", purpose: template.purpose,
+          components: template.components, focusPages: template.focusPages, bindings: template.bindings,
+          ...(template.requireFilled && { requireFilled: template.requireFilled }),
+          mainAction: template.mode === "automatic" ? { id: template.actionId, version: template.actionVersion } : null,
+        });
+        if (template.phaseRules || template.targetOnly || template.workbenchOrder || template.sidebarOrder)
+          throw new MudError("FORBIDDEN");
+      } else {
+        if (host !== "sidebar") throw new MudError("FORBIDDEN");
+        validatePhaseRules(template);
+      }
       if (submission(template).button !== template.completion.button)
         throw new MudError("FORBIDDEN");
       const [prior] = await db.select().from(receipts).where(identity(tenantId, invocationId));
@@ -414,6 +444,7 @@ export function createFollowups(
         )
           throw new MudError("FORBIDDEN");
         let values: ReturnType<typeof mapFollowup>;
+        let advance: ReturnType<typeof focusSources>;
         try {
           const binding = template.bindings.find((b) => b.button === buttonId);
           const submit = auth.operation.id === "mint.followup.submit";
@@ -424,6 +455,7 @@ export function createFollowups(
           )
             throw new MudError("FORBIDDEN");
           values = mapFollowup(binding.inputs, input.values, submit, template.components);
+          advance = focusSources(template, binding, input.values, auth.focusValues);
           if (
             auth.executor === "celt" &&
             (template.mode !== "automatic" || !submit ||
@@ -440,7 +472,7 @@ export function createFollowups(
         }
         const fields = await records.seal(
           purpose(tenantId, s.todoId, target.targetLineId, recordRevision + 1),
-          values,
+          { ...values, ...(advance && { advance }) },
           0,
         );
         const id = BigInt(await d.next());

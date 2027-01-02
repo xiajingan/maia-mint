@@ -46,14 +46,17 @@ export function settlement(row: Receipt) {
     receipt: row.receipt,
   };
 }
-export function createLifecycle({ db, stem }: ManagementDeps) {
+export function createLifecycle(
+  { db, stem }: ManagementDeps,
+  receiptBody: (row: Receipt) => Promise<ReturnType<typeof settlement>>,
+) {
   async function deliver(row: Receipt | Policy) {
     const receipt = "receiptId" in row;
     if (receipt ? !row.pending : !row.stopPending) return true;
     let accepted = false;
     try {
       const response = receipt
-        ? await stem.executions("settle", settlement(row))
+        ? await stem.executions("settle", await receiptBody(row))
         : await stem.executions("stop", {
             tenantId: String(row.tenantId),
             todoId: String(row.todoId),

@@ -24,6 +24,7 @@ export const ExecutionComponentSchema = Type.Object(
       Type.Literal("preparing"), Type.Literal("running"), Type.Literal("completed"),
     ]), { minItems: 1, maxItems: 3, uniqueItems: true })),
     content: Type.Optional(Type.String({ minLength: 1, maxLength: 1000 })),
+    source: Type.Optional(Type.String({ maxLength: 56 })),
     required: Type.Optional(Type.Boolean()),
     placeholder: Type.Optional(name),
     action: Type.Optional(
@@ -32,6 +33,8 @@ export const ExecutionComponentSchema = Type.Object(
         Type.Literal("reset"),
         Type.Literal("bind"),
         Type.Literal("invoke"),
+        Type.Literal("fill"),
+        Type.Literal("next"),
       ]),
     ),
     reloginLabel: Type.Optional(name),
@@ -39,6 +42,15 @@ export const ExecutionComponentSchema = Type.Object(
   strict,
 );
 const buttonId = ExecutionComponentSchema.properties.id;
+export const FocusEventSchema = Type.Union([Type.Literal("click"), Type.Literal("success")]);
+export const FocusPagesSchema = Type.Array(Type.Object({
+  id: buttonId,
+  componentIds: Type.Array(buttonId, { maxItems: 12, uniqueItems: true }),
+  advance: Type.Array(Type.Object({
+    componentId: buttonId,
+    on: FocusEventSchema,
+  }, strict), { maxItems: 12, uniqueItems: true }),
+}, strict), { minItems: 1, maxItems: 12 });
 export const PhaseFactSchema = Type.Union([
   Type.Literal("form.ready"), Type.Literal("content.ready"), Type.Literal("contact.opened"),
 ]);
@@ -83,6 +95,7 @@ export const ExecutionTemplateDefinitionSchema = Type.Object(
     environment: Type.Literal("wecom"),
     purpose: Type.Optional(Type.Literal("customer_followup")),
     phaseRules: Type.Optional(PhaseRulesSchema),
+    focusPages: Type.Optional(FocusPagesSchema),
     bindings: Type.Optional(Type.Array(FormBindingSchema, { maxItems: 12 })),
     mainAction: Type.Union([Type.Object({ id, version }, strict), Type.Null()]),
     targetOnly: Type.Optional(Type.Array(buttonId, { uniqueItems: true, maxItems: 12 })),

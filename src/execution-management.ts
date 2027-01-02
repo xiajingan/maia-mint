@@ -11,7 +11,7 @@ import type { drizzle } from "drizzle-orm/mysql2";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { ExecutionComponentSchema, ExecutionTemplateDefinitionSchema } from "./template-definition.js";
-import { validateTemplate } from "./execution-template.js";
+import { focusTemplate, validateDesktopPath, validateTemplate } from "./execution-template.js";
 import { defaultPhaseRules, submission } from "./template-operations.js";
 import { MudError } from "../domain/errors.js";
 import { IdSchema as id } from "../contracts/ids.js";
@@ -28,6 +28,7 @@ const chatTemplate = {
   name,
   manifestDigest: Type.String({ minLength: 32, maxLength: 128 }),
   phaseRules: ExecutionTemplateDefinitionSchema.properties.phaseRules,
+  focusPages: ExecutionTemplateDefinitionSchema.properties.focusPages,
   workbenchOrder: ExecutionTemplateDefinitionSchema.properties.workbenchOrder,
   sidebarOrder: ExecutionTemplateDefinitionSchema.properties.sidebarOrder,
   components: Type.Array(ExecutionComponentSchema, { minItems: 2, maxItems: 12 }),
@@ -167,16 +168,22 @@ export async function latestTemplate(
   executor: "manual" | "select",
 ): Promise<Registration["template"]> {
   const publication = await assets.resolveManual(actor, { id: templateId });
-  if (publication && !publication.definition.mainAction) throw new MudError("INCOMPATIBLE");
+  if (!publication?.definition.mainAction) throw new MudError("INCOMPATIBLE");
   const manual = executor === "manual";
+  // Resolving a desktop bundle can sign it. Check before that side effect and
+  // recheck the delivered definition in case the publication changed meanwhile.
+  if (!manual) validateDesktopPath(focusTemplate(templateId, publication.definition));
   const delivery = manual ? undefined : await assets.resolve(actor, templateId);
   const resolved = manual ? publication : delivery;
   if (!resolved) throw new MudError("INCOMPATIBLE");
-  const { definition, templateVersion, manifestDigest } = resolved;
+  const { templateVersion, manifestDigest } = resolved;
+  const definition = focusTemplate(templateId, resolved.definition);
   validateTemplate(definition, false);
+  if (!manual) validateDesktopPath(definition);
   const { name, components, purpose, bindings } = definition;
   const base = { templateId, templateVersion, manifestDigest, name, components,
-    phaseRules: definition.phaseRules ?? defaultPhaseRules(definition),
+    ...(definition.focusPages ? { focusPages: definition.focusPages }
+      : { phaseRules: definition.phaseRules ?? defaultPhaseRules(definition) }),
     ...(definition.workbenchOrder && { workbenchOrder: definition.workbenchOrder }),
     ...(definition.sidebarOrder && { sidebarOrder: definition.sidebarOrder }) };
   if (followup) {

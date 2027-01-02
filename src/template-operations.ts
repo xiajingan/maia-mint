@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import {
-  CompletionReceiptSchema, ExecutionComponentSchema, FormBindingSchema, PhaseFactSchema,
+  CompletionReceiptSchema, ExecutionComponentSchema, FormBindingSchema, PhaseFactSchema, FocusEventSchema,
   PhaseRulesSchema, type PhaseRules, type ExecutionTemplateDefinition as Definition,
 } from "./template-definition.js";
 import { MudError } from "../domain/errors.js";
@@ -26,6 +26,15 @@ const completionReceipts = Type.Array(Type.Object({
   operationId: Type.Union([Type.Literal("mint.followup.submit"), Type.Literal("stem.sidebar_draft")]),
 }, strict), { minItems: 2, uniqueItems: true });
 export const CatalogSchema = Type.Object({
+  focusEvents: Type.Optional(Type.Array(Type.Object({
+    on: FocusEventSchema, name: description, description,
+  }, strict))),
+  componentActions: Type.Optional(Type.Array(Type.Object({
+    action: Type.Union([Type.Literal("open"), Type.Literal("next"), Type.Literal("fill"),
+      Type.Literal("invoke"), Type.Literal("reset"), Type.Literal("validate")]),
+    componentType: Type.Union([Type.Literal("contact"), Type.Literal("button")]),
+    name: description, description, events: Type.Array(FocusEventSchema, { minItems: 1, uniqueItems: true }),
+  }, strict))),
   phaseConditions: Type.Optional(phaseConditions),
   completionReceipts: Type.Optional(completionReceipts),
   components: Type.Array(Type.Object({
@@ -71,9 +80,7 @@ function sourceType(components: Map<string, Component>, ref: string) {
   if (!part || more.length || (key === "content" && !part.content)) incompatible();
   return catalog.components.find(c => c.type === part.type)?.outputs.find(o => o.key === key)?.type;
 }
-export function validateForm(def: Definition, draft: boolean) {
-  const executor = def.mainAction ? "automatic" : "manual";
-  const components = new Map(def.components.map((c) => [c.id, c]));
+function validateComponents(def: Definition, draft: boolean) {
   for (const c of def.components) {
     if (
       ["constructor", "__proto__", "prototype"].includes(c.id) ||
@@ -84,10 +91,90 @@ export function validateForm(def: Definition, draft: boolean) {
       (c.placeholder !== undefined && (c.type !== "input" || !c.placeholder.trim())) ||
       (c.required !== undefined && !["input", "checkbox"].includes(c.type)) ||
       (c.content !== undefined && c.type !== "text") ||
-      (!draft && c.type === "text" && !c.content?.trim())
+      (!draft && c.type === "text" && !c.content?.trim() && c.source !== "task.text")
     )
       incompatible();
   }
+}
+
+export function validateFocus(def: Definition, draft: boolean) {
+  const pages = def.focusPages;
+  if (!pages || def.phaseRules || def.workbenchOrder || def.sidebarOrder || def.targetOnly ||
+      def.components.some(c => c.phases || (c.type === "info") !== (c.field !== undefined)) ||
+      new Set(pages.map(p => p.id)).size !== pages.length) incompatible();
+  const components = new Map(def.components.map(c => [c.id, c]));
+  const order = new Map<string, number>();
+  for (const [index, page] of pages.entries()) {
+    if (["constructor", "__proto__", "prototype"].includes(page.id)) incompatible();
+    for (const id of page.componentIds) {
+      if (!components.has(id) || order.has(id)) incompatible();
+      order.set(id, index);
+    }
+    if (draft) continue;
+    if (!page.componentIds.length || !!page.advance.length !== (index < pages.length - 1)) incompatible();
+    const seen = new Set<string>();
+    for (const { componentId, on } of page.advance) {
+      const c = components.get(componentId);
+      const trigger = catalog.componentActions.find(a => a.componentType === c?.type &&
+        a.action === (c.type === "contact" ? "open" : c.action));
+      if (seen.has(componentId) || order.get(componentId) !== index || !trigger?.events.includes(on))
+        incompatible();
+      seen.add(componentId);
+    }
+  }
+  if (order.size !== components.size) incompatible();
+  const followup = def.purpose === "customer_followup";
+  if (followup) validateForm(def, draft);
+  else {
+    validateComponents(def, draft);
+    if (def.bindings || def.requireFilled || def.components.some(c => c.action === "invoke")) incompatible();
+  }
+  const pageOf = (id: string) => order.get(id) ?? -1;
+  for (const c of def.components) {
+    if (c.type !== "text" && c.action !== "fill" && c.source !== undefined) incompatible();
+    if (draft) continue;
+    if (c.type === "text" && c.source !== undefined &&
+        (followup || c.source !== "task.text" || c.content !== undefined)) incompatible();
+    if (c.action === "next" && !pages[pageOf(c.id)]!.advance.some(a => a.componentId === c.id)) incompatible();
+    if (c.action === "fill") {
+      if (!followup && c.source === "task.text") continue;
+      const text = c.source?.endsWith(".content") ? components.get(c.source.slice(0, -8)) : undefined;
+      if (text?.type !== "text" || pageOf(text.id) > pageOf(c.id) ||
+          (followup ? !text.content : text.source !== "task.text")) incompatible();
+    }
+  }
+  if (draft) return;
+  for (const binding of def.bindings ?? []) {
+    if (Object.values(binding.inputs).some(ref => pageOf(ref.split(".")[0]!) > pageOf(binding.button)))
+      incompatible();
+  }
+  if (def.requireFilled?.some(id => !def.bindings?.some(b => b.button === id))) incompatible();
+  const contacts = def.components.filter(c => c.type === "contact");
+  const finishes = followup ? [submission(def).button] : def.components.filter(c => c.action === "fill").map(c => c.id);
+  if (contacts.length !== 1 || finishes.length !== 1) incompatible();
+  const contact = contacts[0]!.id, finish = finishes[0]!;
+  const openPage = pageOf(contact), finishPage = pageOf(finish);
+  if (followup) {
+    const notes = def.bindings?.find(b => b.button === finish)?.inputs.notes;
+    if (notes?.endsWith(".value")) {
+      const source = notes.split(".")[0]!;
+      const from = pageOf(source);
+      if (from < finishPage && (!components.get(source)?.required ||
+          pages[from]?.advance.some(a => components.get(a.componentId)?.action === "reset"))) incompatible();
+    }
+  }
+  if (openPage > finishPage) incompatible();
+  // Leaving a page is irreversible. The only way past a required operation
+  // is to run it. On a shared chat page, opening must leave fill reachable.
+  if (!followup && openPage < finishPage &&
+      pages[openPage]!.advance.some(rule => rule.componentId !== contact)) incompatible();
+  if (pages[finishPage]!.advance.some(rule => rule.componentId !== finish)) incompatible();
+}
+
+export function validateForm(def: Definition, draft: boolean) {
+  const executor = def.mainAction ? "automatic" : "manual";
+  const components = new Map(def.components.map((c) => [c.id, c]));
+  validateComponents(def, draft);
   if (draft) return;
   const bindings = def.bindings ?? [];
   const ids = new Set(bindings.map((b) => b.button));
@@ -195,6 +282,41 @@ function field(values: Record<string, unknown>, ref: string) {
 }
 export function dynamicSources(mapping: Mapping) {
   return Object.values(mapping).filter(ref => ref.endsWith(".value") || ref.endsWith(".checked"));
+}
+
+// Compare before trimming submitted notes. Only a successful save that actually
+// advances needs to supply values to Stem for later bindings.
+export function focusSources(
+  template: Pick<Definition, "focusPages" | "bindings">,
+  binding: NonNullable<Definition["bindings"]>[number],
+  values: Record<string, unknown>,
+  frozen?: Record<string, string | boolean>,
+) {
+  const pages = template.focusPages;
+  if (!pages) return;
+  const pageOf = (id: string) => pages.findIndex(page => page.componentIds.includes(id));
+  const index = pageOf(binding.button);
+  const page = pages[index];
+  if (!page) incompatible();
+  const advance = binding.operation.id === "mint.followup.save" &&
+    page.advance.some(a => a.componentId === binding.button && a.on === "success");
+  const sources: Partial<Mapping> = {};
+  for (const ref of dynamicSources(binding.inputs)) {
+    const from = pageOf(ref.split(".")[0]!);
+    if (from < 0 || from > index) incompatible();
+    if (from < index) {
+      if (frozen?.[ref] !== field(values, ref)) throw new MudError("CONFLICT");
+    } else if (advance && template.bindings?.some(other =>
+      pageOf(other.button) > index && dynamicSources(other.inputs).includes(ref))) {
+      if (binding.inputs.notes === ref) {
+        const text = field(values, ref);
+        if (typeof text !== "string" || !text.trim()) throw new MudError("INVALID_INPUT");
+        sources.notes = ref;
+      }
+      else sources.needsFollowUp = ref;
+    }
+  }
+  return Object.keys(sources).length ? sources : undefined;
 }
 // Static text comes from the pinned server definition. An HTTP client cannot override it.
 export function mapFollowup(mapping: Mapping, values: Record<string, unknown>, submit: boolean, components: Component[] = []) {

@@ -1,4 +1,5 @@
-import { validateForm, followupTemplate, validatePhaseRules } from "./template-operations.js";
+import { isDeepStrictEqual } from "node:util";
+import { validateForm, followupTemplate, validatePhaseRules, validateFocus } from "./template-operations.js";
 import { Check } from "typebox/value";
 import {
   ExecutionTemplateDefinitionSchema,
@@ -76,6 +77,22 @@ export function validateTemplateSnapshot(template: Template) {
   validateDefinition(template, false, false);
 }
 
+// The current desktop actions only open a contact, then fill a chat draft or
+// enter the mapped form values and submit. They cannot click a navigation step.
+export function validateDesktopPath(template: Template) {
+  const pages = template.focusPages;
+  if (!pages) return;
+  const contact = template.components.find(c => c.type === "contact");
+  const start = pages[0];
+  if (!contact || !start?.componentIds.includes(contact.id)) throw new MudError("INCOMPATIBLE");
+  const target = start.advance.some(a => a.componentId === contact.id) ? pages[1] : start;
+  const form = template.bindings?.find(b => b.operation.id === "mint.followup.submit");
+  const finish = form?.button ?? template.components.find(c => c.action === "fill")?.id;
+  if (!finish || !target?.componentIds.includes(finish) || (form &&
+      Object.values(form.inputs).some(ref => !target.componentIds.includes(ref.split(".")[0]!))))
+    throw new MudError("INCOMPATIBLE");
+}
+
 function validateDefinition(template: Template, binding: boolean, draft: boolean) {
   if (!Check(ExecutionTemplateDefinitionSchema, template))
     throw new MudError("INVALID_INPUT");
@@ -84,7 +101,10 @@ function validateDefinition(template: Template, binding: boolean, draft: boolean
   const { components } = template;
   if (new Set(components.map((c) => c.id)).size !== components.length)
     throw new MudError("INCOMPATIBLE");
-  if (binding && template.phaseRules) throw new MudError("FORBIDDEN");
+  if (binding && (template.phaseRules || template.focusPages)) throw new MudError("FORBIDDEN");
+  if (template.focusPages) return validateFocus(template, draft);
+  if (components.some(c => c.source !== undefined || c.action === "next" || c.action === "fill"))
+    throw new MudError("INCOMPATIBLE");
   validatePhaseRules(template, draft);
   for (const part of components) {
     if ((part.type === "info") !== (part.field !== undefined) || (binding && part.type === "info"))
@@ -173,15 +193,8 @@ function validateDefinition(template: Template, binding: boolean, draft: boolean
     throw new MudError("INCOMPATIBLE");
 }
 
-export function addTaskTemplates(
-  add: (
-    id: string,
-    kind: "template",
-    version: number,
-    template: Template,
-  ) => void,
-) {
-  const template: Template = {
+function chatTemplate(): Template {
+  return {
     name: "客户单聊文本",
     workbenchOrder: ["who"],
     environment: "wecom",
@@ -191,7 +204,62 @@ export function addTaskTemplates(
       { id: "body", type: "text", version: 1, label: "填入草稿" },
     ],
   };
-  add("25", "template", 1, template);
+}
+
+// The graph follows the current revision of the same main action independently
+// of the template. Compare the layout and action identity, preserving that pin.
+function matchesPreset(template: Template, preset: Template) {
+  return template.mainAction?.id === preset.mainAction?.id &&
+    isDeepStrictEqual(template, { ...preset, mainAction: template.mainAction });
+}
+
+// Only the original built-ins have a known lossless upgrade. Keep the signed
+// publication, custom layouts and already admitted snapshots untouched.
+export function focusTemplate(templateId: string, template: Template): Template {
+  if (template.focusPages) return template;
+  if (templateId === "25" && matchesPreset(template, chatTemplate())) {
+    const [contact, body] = template.components;
+    return {
+      environment: template.environment, mainAction: template.mainAction, name: template.name,
+      components: [
+        contact!,
+        { id: "message", type: "text", version: 1, label: "任务正文", source: "task.text" },
+        { ...body!, type: "button", action: "fill", source: "task.text" },
+      ],
+      focusPages: [
+        { id: "p1", componentIds: ["who"], advance: [{ componentId: "who", on: "success" }] },
+        { id: "p2", componentIds: ["message", "body"], advance: [] },
+      ],
+    };
+  }
+  if (templateId === "34" && matchesPreset(template, followupTemplate())) {
+    const { workbenchOrder, ...rest } = template;
+    void workbenchOrder;
+    return {
+      ...rest,
+      components: [...template.components, {
+        id: "done", type: "info", field: "execution_phase", version: 1, label: "本次跟进已提交",
+      }],
+      focusPages: [
+        { id: "p1", componentIds: ["contact"], advance: [{ componentId: "contact", on: "success" }] },
+        { id: "p2", componentIds: ["notes", "follow", "save", "submit"],
+          advance: [{ componentId: "submit", on: "success" }] },
+        { id: "p3", componentIds: ["done"], advance: [] },
+      ],
+    };
+  }
+  return template;
+}
+
+export function addTaskTemplates(
+  add: (
+    id: string,
+    kind: "template",
+    version: number,
+    template: Template,
+  ) => void,
+) {
+  add("25", "template", 1, chatTemplate());
   add("34", "template", 1, followupTemplate());
   add(bindingTemplateId, "template", 1, defaultBindingTemplate());
 }

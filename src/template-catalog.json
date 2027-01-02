@@ -23,9 +23,9 @@
     },
     {
       "type": "text",
-      "name": "内容输入",
+      "name": "文本展示",
       "environment": "wecom",
-      "description": "在匹配的客户侧边栏点按，填入聊天输入框。单聊取任务正文，跟进取组件文案。",
+      "description": "只读展示固定文案或单聊任务正文。需要填入时另加按钮并指定来源。",
       "outputs": [
         {
           "key": "label",
@@ -35,9 +35,9 @@
         },
         {
           "key": "content",
-          "name": "固定文案",
+          "name": "展示文本",
           "type": "string",
-          "description": "跟进组件配置的固定文字，不含会话中的内容。"
+          "description": "组件的固定文字或单聊任务正文，不读取会话内容。"
         }
       ]
     },
@@ -85,7 +85,7 @@
       "type": "button",
       "name": "按钮",
       "environment": "wecom",
-      "description": "执行本地校验、重置或调用一个已登记的接口。",
+      "description": "选择下一页、填入聊天框、本地校验、重置或已登记的接口。",
       "outputs": [
         {
           "key": "label",
@@ -95,6 +95,18 @@
         }
       ]
     }
+  ],
+  "focusEvents": [
+    { "on": "click", "name": "点击时", "description": "通过本地校验后前进，后续操作失败保留新页面。" },
+    { "on": "success", "name": "操作成功时", "description": "操作明确成功后前进。失败或结果未知时保留当前页。" }
+  ],
+  "componentActions": [
+    { "componentType": "contact", "action": "open", "name": "打开会话", "description": "打开本项的目标客户会话。", "events": ["click", "success"] },
+    { "componentType": "button", "action": "next", "name": "下一页", "description": "只前进一页，不调用业务接口。", "events": ["click"] },
+    { "componentType": "button", "action": "fill", "name": "填入聊天框", "description": "仅在目标会话中填入，不自动发送。单聊正文交接成功可完成本项，跟进填入固定文案不完成。", "events": ["click", "success"] },
+    { "componentType": "button", "action": "invoke", "name": "调用接口", "description": "调用映射的跟进操作。只有正式提交回执可以完成本项。", "events": ["click", "success"] },
+    { "componentType": "button", "action": "reset", "name": "重置", "description": "重置当前页的输入。", "events": ["click", "success"] },
+    { "componentType": "button", "action": "validate", "name": "校验", "description": "检查当前页的输入。", "events": ["click", "success"] }
   ],
   "phaseConditions": [
     {
